@@ -1,0 +1,583 @@
+#!/data/data/com.termux/files/usr/bin/bash
+#
+# Валидатор и индексатор спецификаций CodeSpeak (.cs.md + requirements.json + codespeak.json).
+# Использует локальный API @codespeak/helper (:54321..54325) и проверяет исходные диапазоны строк.
+# Соответствует Google Shell Style Guide.
+set -euo pipefail
+
+readonly SCRIPT_VERSION="1.0.0"
+readonly DEFAULT_HOME="/data/data/com.termux/files/home"
+readonly DEFAULT_OUT_JSON="${HOME:-$DEFAULT_HOME}/agent-viewer/codespeak_specs.json"
+readonly DEFAULT_PUBLISH_DIR="${HOME:-$DEFAULT_HOME}/agent-viewer/_specs"
+
+#######################################
+# Выводит сообщение об ошибке в stderr.
+# Arguments:
+#   $* - Текст ошибки
+#######################################
+err() {
+  echo "ERROR: $*" >&2
+}
+
+#######################################
+# Выводит справку по использованию agy-codespeak-specs.
+#######################################
+show_help() {
+  cat << 'EOF'
+Использование: agy-codespeak-specs [ОПЦИИ]
+
+Валидатор и генератор индекса спецификаций CodeSpeak для проектов Termux (ZeroG).
+
+Опции:
+  --validate               Проверить схемы, цитаты, диапазоны строк кода и отсутствие секретов
+  --project=DIR            Проверить конкретный каталог проекта (может повторяться)
+  --index-json[=PATH]      Сгенерировать JSON-индекс спецификаций (по умолчанию: ~/agent-viewer/codespeak_specs.json)
+  --publish-dir=DIR        Каталог публикации безопасных копий .cs.md для Agent Viewer
+  -v, --version            Показать версию
+  -h, --help               Показать эту справку
+EOF
+}
+
+#######################################
+# Точка входа agy-codespeak-specs.
+# Arguments:
+#   $@ - Флаги командной строки
+#######################################
+main() {
+  umask 077
+  export PATH="/data/data/com.termux/files/usr/bin:${PATH}"
+
+  local mode="validate"
+  local out_json="$DEFAULT_OUT_JSON"
+  local publish_dir="$DEFAULT_PUBLISH_DIR"
+  local projects_csv=""
+
+  local arg
+  for arg in "$@"; do
+    case "$arg" in
+      --validate)
+        mode="validate"
+        ;;
+      --project=*)
+        local p="${arg#*=}"
+        projects_csv="${projects_csv:+${projects_csv},}${p}"
+        ;;
+      --index-json)
+        mode="index"
+        ;;
+      --index-json=*)
+        mode="index"
+        out_json="${arg#*=}"
+        ;;
+      --publish-dir=*)
+        publish_dir="${arg#*=}"
+        ;;
+      -v|--version)
+        echo "agy-codespeak-specs v${SCRIPT_VERSION}"
+        exit 0
+        ;;
+      -h|--help)
+        show_help
+        exit 0
+        ;;
+      *)
+        err "Неизвестный флаг: $arg"
+        show_help >&2
+        exit 2
+        ;;
+    esac
+  done
+
+  node - "$mode" "$out_json" "$publish_dir" "$projects_csv" <<'NODE_EOF'
+const fs = require("node:fs");
+const path = require("node:path");
+
+const [mode, outJsonPath, publishDir, projectsCsv] = process.argv.slice(2);
+const HOME_DIR = process.env.HOME || "/data/data/com.termux/files/home";
+
+const DEFAULT_PROJECTS = [
+  path.join(HOME_DIR, "taskmgr"),
+  path.join(HOME_DIR, "poco-mcp"),
+  path.join(HOME_DIR, "agent-viewer"),
+  path.join(HOME_DIR, "zerog-termux")
+];
+
+const targetProjects = projectsCsv
+  ? projectsCsv.split(",").map((s) => path.resolve(s)).filter(Boolean)
+  : DEFAULT_PROJECTS;
+
+function hasControlChars(str) {
+  return /[\x00-\x08\x0b\x0c\x0e-\x1f]/.test(String(str || ""));
+}
+
+function isSensitiveRelPath(relPath) {
+  if (typeof relPath !== "string" || !relPath.trim() || hasControlChars(relPath)) return true;
+  if (path.isAbsolute(relPath) || relPath.includes("..")) return true;
+  const low = path.posix.normalize(relPath).toLowerCase();
+  if (/^(?:\.\/)*(?:\.ssh|\.gnupg|\.claude|\.codespeak|\.config\/zerog)\//.test(low)) return true;
+  const base = path.posix.basename(low);
+  if (
+    base === ".env" ||
+    base.startsWith(".env.") ||
+    base === "mcp_config.json" ||
+    base === "auth.json" ||
+    base === ".netrc" ||
+    base === ".git-credentials" ||
+    base.includes("github_token") ||
+    base.includes("secret") ||
+    base.startsWith("id_rsa") ||
+    base.startsWith("id_ed25519") ||
+    base.endsWith(".key") ||
+    base.endsWith(".pem")
+  ) {
+    return true;
+  }
+  return false;
+}
+
+function findLeakedSecret(text) {
+  if (typeof text !== "string" || !text) return null;
+  const patterns = [
+    ["github_pat", /\bgithub_pat_[A-Za-z0-9_]{20,}\b/],
+    ["gh_token", /\bgh[pousr]_[A-Za-z0-9_]{16,}\b/],
+    ["google_api_key", /\bAIza[0-9A-Za-z_-]{20,}\b/],
+    ["sk_api_key", /\bsk-[A-Za-z0-9_-]{20,}\b/],
+    ["service_token", /\b(?:xox[baprs]-[A-Za-z0-9-]{10,}|hf_[A-Za-z0-9]{20,}|npm_[A-Za-z0-9]{20,})\b/],
+    ["bearer_token", /Authorization:\s*Bearer\s+[A-Za-z0-9._-]{12,}/i],
+    ["private_key", /-----BEGIN [A-Z ]*PRIVATE KEY-----/]
+  ];
+  for (const [label, re] of patterns) {
+    if (re.test(text)) return label;
+  }
+  return null;
+}
+
+function resolveManifestPath(projRoot) {
+  const rootManifest = path.join(projRoot, "codespeak.json");
+  const specsManifest = path.join(projRoot, "specs", "codespeak.json");
+  if (fs.existsSync(rootManifest)) {
+    try {
+      const parsed = JSON.parse(fs.readFileSync(rootManifest, "utf8"));
+      if (Array.isArray(parsed.specs)) {
+        return { manifestPath: rootManifest, manifestRel: "codespeak.json", manifest: parsed };
+      }
+    } catch {
+      return { manifestPath: rootManifest, manifestRel: "codespeak.json", manifest: null, parseError: true };
+    }
+  }
+  if (fs.existsSync(specsManifest)) {
+    try {
+      const parsed = JSON.parse(fs.readFileSync(specsManifest, "utf8"));
+      return { manifestPath: specsManifest, manifestRel: "specs/codespeak.json", manifest: parsed };
+    } catch {
+      return { manifestPath: specsManifest, manifestRel: "specs/codespeak.json", manifest: null, parseError: true };
+    }
+  }
+  return { manifestPath: rootManifest, manifestRel: "codespeak.json", manifest: null, missing: true };
+}
+
+function countLines(filePath) {
+  const content = fs.readFileSync(filePath, "utf8");
+  const lines = content.split("\n");
+  if (lines.length > 0 && lines[lines.length - 1] === "") lines.pop();
+  return lines.length;
+}
+
+function extractTitle(mdContent, fallbackName) {
+  for (const line of mdContent.split("\n")) {
+    const m = line.match(/^#\s+(.+)$/);
+    if (m) return m[1].trim();
+  }
+  return fallbackName;
+}
+
+function validateProject(projRoot) {
+  const errors = [];
+  const projName = path.basename(projRoot);
+  if (!fs.existsSync(projRoot)) {
+    return { projName, projRoot, errors: [`Project directory not found: ${projRoot}`] };
+  }
+
+  // Ensure agent-viewer telemetry codespeak.json is never corrupted
+  if (projName === "agent-viewer" && fs.existsSync(path.join(projRoot, "codespeak.json"))) {
+    try {
+      const tele = JSON.parse(fs.readFileSync(path.join(projRoot, "codespeak.json"), "utf8"));
+      if (!Array.isArray(tele.projects)) {
+        errors.push("agent-viewer/codespeak.json must preserve helper telemetry schema (projects array)");
+      }
+    } catch {
+      errors.push("agent-viewer/codespeak.json is invalid JSON");
+    }
+  }
+
+  const resolved = resolveManifestPath(projRoot);
+  if (resolved.missing) {
+    errors.push(`Missing codespeak.json or specs/codespeak.json in ${projRoot}`);
+    return { projName, projRoot, errors };
+  }
+  if (resolved.parseError || !resolved.manifest) {
+    errors.push(`Invalid JSON in ${resolved.manifestPath}`);
+    return { projName, projRoot, errors };
+  }
+
+  const manifest = resolved.manifest;
+  const manifestSecret = findLeakedSecret(JSON.stringify(manifest));
+  if (manifestSecret) {
+    errors.push(`Secret pattern (${manifestSecret}) found in ${resolved.manifestRel}`);
+  }
+
+  if (!Array.isArray(manifest.specs) || manifest.specs.length === 0) {
+    errors.push(`${resolved.manifestRel} must contain a non-empty specs array`);
+  }
+
+  const parsedSpecs = [];
+  const lineCountCache = new Map();
+  const realRoot = fs.realpathSync(projRoot);
+
+  function checkInsideRoot(relFile) {
+    if (isSensitiveRelPath(relFile)) return null;
+    const candidate = path.resolve(realRoot, relFile);
+    if (!fs.existsSync(candidate)) return null;
+    const realTarget = fs.realpathSync(candidate);
+    if (realTarget !== realRoot && !realTarget.startsWith(realRoot + path.sep)) return null;
+    return realTarget;
+  }
+
+  for (const specRel of manifest.specs || []) {
+    if (isSensitiveRelPath(specRel) || !specRel.endsWith(".cs.md")) {
+      errors.push(`Invalid spec path in ${resolved.manifestRel}: ${specRel}`);
+      continue;
+    }
+    const specAbs = checkInsideRoot(specRel);
+    if (!specAbs || !fs.statSync(specAbs).isFile()) {
+      errors.push(`Spec file missing or escapes project root: ${projName}/${specRel}`);
+      continue;
+    }
+    const mdRaw = fs.readFileSync(specAbs, "utf8");
+    const secretHit = findLeakedSecret(mdRaw);
+    if (secretHit) {
+      errors.push(`Secret pattern (${secretHit}) leaked in ${projName}/${specRel}`);
+    }
+    if (!/^#\s+\S/m.test(mdRaw)) {
+      errors.push(`Spec ${projName}/${specRel} missing top-level Markdown heading (# Title)`);
+    }
+    const linesCount = mdRaw.split("\n").length;
+    parsedSpecs.push({
+      file: specRel,
+      basename: path.basename(specRel),
+      title: extractTitle(mdRaw, path.basename(specRel)),
+      lineCount: linesCount,
+      content: mdRaw
+    });
+  }
+
+  for (const wlRel of manifest.whitelisted_files || []) {
+    const wlAbs = checkInsideRoot(wlRel);
+    if (!wlAbs) {
+      errors.push(`Whitelisted file missing or unsafe: ${projName}/${wlRel}`);
+    }
+  }
+
+  const reqRel = manifest.requirements_file || "specs/requirements.json";
+  let reqData = null;
+  if (isSensitiveRelPath(reqRel)) {
+    errors.push(`Unsafe requirements_file path: ${reqRel}`);
+  } else {
+    const reqAbs = checkInsideRoot(reqRel);
+    if (!reqAbs) {
+      errors.push(`Requirements file not found: ${projName}/${reqRel}`);
+    } else {
+      const reqRaw = fs.readFileSync(reqAbs, "utf8");
+      const reqSecret = findLeakedSecret(reqRaw);
+      if (reqSecret) {
+        errors.push(`Secret pattern (${reqSecret}) leaked in ${projName}/${reqRel}`);
+      }
+      try {
+        reqData = JSON.parse(reqRaw);
+      } catch {
+        errors.push(`Invalid JSON in ${projName}/${reqRel}`);
+      }
+    }
+  }
+
+  const requirements = [];
+  if (reqData) {
+    if (!Array.isArray(reqData.requirements) || reqData.requirements.length === 0) {
+      errors.push(`${projName}/${reqRel} must contain a non-empty requirements array`);
+    } else {
+      const seenIds = new Set();
+      for (const req of reqData.requirements) {
+        if (!req || typeof req.id !== "string" || !req.id.trim()) {
+          errors.push(`${projName}/${reqRel}: requirement missing id`);
+          continue;
+        }
+        if (seenIds.has(req.id)) {
+          errors.push(`${projName}/${reqRel}: duplicate requirement id ${req.id}`);
+        }
+        seenIds.add(req.id);
+
+        if (typeof req.statement !== "string" || !req.statement.trim()) {
+          errors.push(`${projName}/${reqRel} (${req.id}): empty statement`);
+        }
+        if (!req.slots || typeof req.slots.scope !== "string" || typeof req.slots.verb !== "string" || typeof req.slots.object !== "string") {
+          errors.push(`${projName}/${reqRel} (${req.id}): invalid Spindle slots (scope, verb, object required)`);
+        }
+        if (typeof req.quote !== "string" || !req.quote.trim()) {
+          errors.push(`${projName}/${reqRel} (${req.id}): empty source quote`);
+        }
+        if (!req.source || typeof req.source.sessionId !== "string" || !req.source.author) {
+          errors.push(`${projName}/${reqRel} (${req.id}): invalid source metadata`);
+        }
+        if (!req.specFile || !parsedSpecs.some((s) => s.file === req.specFile)) {
+          errors.push(`${projName}/${reqRel} (${req.id}): specFile '${req.specFile}' not listed in manifest`);
+        }
+        if (!Array.isArray(req.code) || req.code.length === 0) {
+          errors.push(`${projName}/${reqRel} (${req.id}): code references missing`);
+          continue;
+        }
+        for (const ref of req.code) {
+          if (!ref || typeof ref.file !== "string" || !Array.isArray(ref.lines) || ref.lines.length !== 2) {
+            errors.push(`${projName}/${reqRel} (${req.id}): malformed code ref`);
+            continue;
+          }
+          const srcAbs = checkInsideRoot(ref.file);
+          if (!srcAbs) {
+            errors.push(`${projName}/${reqRel} (${req.id}): source file missing or unsafe '${ref.file}'`);
+            continue;
+          }
+          if (!lineCountCache.has(srcAbs)) {
+            lineCountCache.set(srcAbs, countLines(srcAbs));
+          }
+          const maxLines = lineCountCache.get(srcAbs);
+          const [start, end] = ref.lines;
+          if (!Number.isInteger(start) || !Number.isInteger(end) || start < 1 || end < start || end > maxLines) {
+            errors.push(`${projName}/${reqRel} (${req.id}): invalid line range [${start}, ${end}] for ${ref.file} (max ${maxLines})`);
+          }
+        }
+        requirements.push(req);
+      }
+    }
+  }
+
+  return {
+    projName,
+    projRoot,
+    manifestRel: resolved.manifestRel,
+    manifest,
+    helperMetricsSnapshot: (reqData && reqData.helperMetrics) || {},
+    specs: parsedSpecs,
+    requirements,
+    errors
+  };
+}
+
+function topWordsFromFreq(freqObj) {
+  return Object.entries(freqObj || {})
+    .sort((a, b) => b[1] - a[1])
+    .slice(0, 10)
+    .map(([word, count]) => ({ word, count }));
+}
+
+function readOfflineHelperCache() {
+  const byPath = {};
+  const cacheDir = process.env.CS_HELPER_CACHE_DIR || path.join(HOME_DIR, ".codespeak", "cache", "projects");
+  if (fs.existsSync(cacheDir)) {
+    try {
+      for (const ent of fs.readdirSync(cacheDir, { withFileTypes: true })) {
+        if (!ent.isDirectory()) continue;
+        const projDir = path.join(cacheDir, ent.name);
+        const idxFile = path.join(projDir, "index.json");
+        if (!fs.existsSync(idxFile)) continue;
+        try {
+          const m = JSON.parse(fs.readFileSync(idxFile, "utf8"));
+          if (!m || !m.path) continue;
+          let topWords = [];
+          const wordsFile = path.join(projDir, "words.json");
+          if (fs.existsSync(wordsFile)) {
+            try {
+              const w = JSON.parse(fs.readFileSync(wordsFile, "utf8"));
+              topWords = topWordsFromFreq(w.freq);
+            } catch {}
+          }
+          byPath[m.path] = {
+            sessionCount: m.sessionCount || 0,
+            messageCount: m.messageCount || 0,
+            userMessageCount: m.userMessageCount || 0,
+            outputTokens: m.outputTokens || 0,
+            editCallCount: m.editCallCount || 0,
+            vibenessPercent: m.vibenessPercent ?? 0,
+            vibedFileCount: m.vibedFileCount || 0,
+            totalFileCount: m.totalFileCount || 0,
+            topWords
+          };
+        } catch {}
+      }
+    } catch {}
+  }
+
+  const snapPath = process.env.CS_SNAPSHOT_FILE || path.join(HOME_DIR, "agent-viewer", "codespeak.json");
+  if (fs.existsSync(snapPath)) {
+    try {
+      const snap = JSON.parse(fs.readFileSync(snapPath, "utf8"));
+      for (const m of (snap && Array.isArray(snap.projects) ? snap.projects : [])) {
+        if (!m || !m.path || byPath[m.path]) continue;
+        byPath[m.path] = {
+          sessionCount: m.sessionCount || 0,
+          messageCount: m.messageCount || 0,
+          userMessageCount: m.userMessageCount || 0,
+          outputTokens: m.outputTokens || 0,
+          editCallCount: m.editCallCount || 0,
+          vibenessPercent: m.vibenessPercent ?? 0,
+          vibedFileCount: m.vibedFileCount || 0,
+          totalFileCount: m.totalFileCount || 0,
+          topWords: Array.isArray(m.topWords) ? m.topWords : []
+        };
+      }
+    } catch {}
+  }
+  return byPath;
+}
+
+async function queryLiveHelper() {
+  const ports = [54321, 54322, 54323, 54324, 54325];
+  const probes = await Promise.all(ports.map(async (port) => {
+    try {
+      const r = await fetch(`http://127.0.0.1:${port}/api/v2/projects`, {
+        signal: AbortSignal.timeout(400)
+      });
+      if (!r.ok) return null;
+      const projects = await r.json();
+      return Array.isArray(projects) ? { port, projects } : null;
+    } catch {
+      return null;
+    }
+  }));
+
+  const hit = probes.find((item) => item !== null);
+  if (!hit) {
+    return { running: false, port: 54321, projectsByPath: {} };
+  }
+
+  const { port, projects } = hit;
+  const map = {};
+  await Promise.all(projects.map(async (p) => {
+    const enc = encodeURIComponent(p.path);
+    const [mRes, wRes] = await Promise.all([
+      fetch(`http://127.0.0.1:${port}/api/v2/projects/${enc}/metrics`, { signal: AbortSignal.timeout(600) }).catch(() => null),
+      fetch(`http://127.0.0.1:${port}/api/v2/projects/${enc}/words`, { signal: AbortSignal.timeout(600) }).catch(() => null)
+    ]);
+    const m = mRes && mRes.ok ? await mRes.json().catch(() => p) : p;
+    const w = wRes && wRes.ok ? await wRes.json().catch(() => ({})) : {};
+    map[p.path] = {
+      sessionCount: m.sessionCount || 0,
+      messageCount: m.messageCount || 0,
+      userMessageCount: m.userMessageCount || 0,
+      outputTokens: m.outputTokens || 0,
+      editCallCount: m.editCallCount || 0,
+      vibenessPercent: m.vibenessPercent ?? 0,
+      vibedFileCount: m.vibedFileCount || 0,
+      totalFileCount: m.totalFileCount || 0,
+      topWords: topWordsFromFreq(w.freq)
+    };
+  }));
+  return { running: true, port, projectsByPath: map };
+}
+
+function publishSafeSpecs(results, pubRoot) {
+  if (!pubRoot) return;
+  fs.mkdirSync(pubRoot, { recursive: true, mode: 0o755 });
+  for (const res of results) {
+    const projPubDir = path.join(pubRoot, res.projName);
+    fs.mkdirSync(projPubDir, { recursive: true, mode: 0o755 });
+    for (const oldEnt of fs.readdirSync(projPubDir, { withFileTypes: true })) {
+      if (oldEnt.isFile() && oldEnt.name.endsWith(".cs.md")) {
+        fs.unlinkSync(path.join(projPubDir, oldEnt.name));
+      }
+    }
+    for (const s of res.specs) {
+      const dst = path.join(projPubDir, s.basename);
+      const tmp = `${dst}.tmp.${process.pid}`;
+      fs.writeFileSync(tmp, s.content, { mode: 0o644 });
+      fs.renameSync(tmp, dst);
+      s.url = `_specs/${res.projName}/${s.basename}`;
+    }
+  }
+}
+
+(async () => {
+  const results = targetProjects.map(validateProject);
+  const allErrors = [];
+  for (const r of results) {
+    for (const e of r.errors) allErrors.push(e);
+  }
+
+  if (allErrors.length > 0) {
+    for (const e of allErrors) console.error(`[SPEC ERROR] ${e}`);
+    process.exit(1);
+  }
+
+  if (mode === "validate") {
+    const totalSpecs = results.reduce((s, r) => s + r.specs.length, 0);
+    const totalReqs = results.reduce((s, r) => s + r.requirements.length, 0);
+    console.log(`✓ Validated ${results.length} project(s), ${totalSpecs} .cs.md spec(s), ${totalReqs} Spindle requirement(s). Zero errors, zero leaked secrets.`);
+    process.exit(0);
+  }
+
+  // index mode
+  publishSafeSpecs(results, publishDir);
+  const [helper, cachedByPath] = await Promise.all([
+    queryLiveHelper(),
+    Promise.resolve(readOfflineHelperCache())
+  ]);
+
+  const indexedProjects = results.map((r) => {
+    const liveTele = helper.projectsByPath[r.projRoot]
+      || cachedByPath[r.projRoot]
+      || r.helperMetricsSnapshot
+      || {};
+    return {
+      name: r.projName,
+      path: r.projRoot,
+      manifest: r.manifestRel,
+      telemetry: liveTele,
+      specs: r.specs.map((s) => ({
+        file: s.file,
+        url: s.url || "",
+        title: s.title,
+        lineCount: s.lineCount
+      })),
+      requirements: r.requirements
+    };
+  });
+
+  const summary = {
+    totalProjects: indexedProjects.length,
+    totalSpecs: indexedProjects.reduce((s, p) => s + p.specs.length, 0),
+    totalRequirements: indexedProjects.reduce((s, p) => s + p.requirements.length, 0),
+    totalSessions: indexedProjects.reduce((s, p) => s + (p.telemetry.sessionCount || 0), 0),
+    totalMessages: indexedProjects.reduce((s, p) => s + (p.telemetry.messageCount || 0), 0),
+    totalEdits: indexedProjects.reduce((s, p) => s + (p.telemetry.editCallCount || 0), 0),
+    totalOutputTokens: indexedProjects.reduce((s, p) => s + (p.telemetry.outputTokens || 0), 0),
+    avgVibenessPercent: indexedProjects.length
+      ? Math.round(indexedProjects.reduce((s, p) => s + (p.telemetry.vibenessPercent || 0), 0) / indexedProjects.length)
+      : 0
+  };
+
+  const indexObj = {
+    generatedAt: new Date().toISOString(),
+    helperRunning: helper.running,
+    helperPort: helper.port,
+    summary,
+    projects: indexedProjects
+  };
+
+  fs.mkdirSync(path.dirname(outJsonPath), { recursive: true, mode: 0o755 });
+  const tmpOut = `${outJsonPath}.tmp.${process.pid}`;
+  fs.writeFileSync(tmpOut, JSON.stringify(indexObj, null, 2) + "\n", { mode: 0o644 });
+  fs.renameSync(tmpOut, outJsonPath);
+  console.log(`✓ Indexed ${indexObj.projects.length} project specs -> ${outJsonPath}`);
+})();
+NODE_EOF
+}
+
+main "$@"
