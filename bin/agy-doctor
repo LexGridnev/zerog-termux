@@ -1,28 +1,46 @@
 #!/data/data/com.termux/files/usr/bin/bash
-# agy-doctor - Diagnostic, Auto-Cleanup & HyperOS Shield Utility for Termux + Antigravity on POCO
+#
+# Утилита диагностики, очистки кэша и защиты от сна для Antigravity и ZeroG (agy-doctor).
+# Соответствует Google Shell Style Guide.
 set -e
 
-LOCAL_BIN="$HOME/.local/bin"
-GEMINI_DIR="$HOME/.gemini/antigravity-cli"
-BRAIN_DIR="$GEMINI_DIR/brain"
-LOG_DIR="$GEMINI_DIR/log"
-CRASH_DIR="$GEMINI_DIR/crashes"
-AGENTAPI_BIN="$GEMINI_DIR/bin/agentapi"
+readonly LOCAL_BIN="$HOME/.local/bin"
+readonly GEMINI_DIR="$HOME/.gemini/antigravity-cli"
+readonly BRAIN_DIR="$GEMINI_DIR/brain"
+readonly LOG_DIR="$GEMINI_DIR/log"
+readonly CRASH_DIR="$GEMINI_DIR/crashes"
+readonly AGENTAPI_BIN="$GEMINI_DIR/bin/agentapi"
 
+#######################################
+# Выводит сообщение об ошибке в stderr.
+# Arguments:
+#   $* - Текст ошибки
+#######################################
+err() {
+  echo "ERROR: $*" >&2
+}
+
+#######################################
+# Определяет установленную версию AGY CLI с кэшированием по mtime.
+# Globals:
+#   LOCAL_BIN
+#   PREFIX
+# Outputs:
+#   Строка версии на stdout
+#######################################
 get_agy_version() {
-  if [ -x "$LOCAL_BIN/agy" ]; then
+  if [[ -x "$LOCAL_BIN/agy" ]]; then
     local mtime
-    mtime=$(stat -c %Y "$LOCAL_BIN/agy" 2>/dev/null || echo 0)
-    local cache_file="$PREFIX/tmp/agy_version_${mtime}.cache"
-    if [ -f "$cache_file" ]; then
+    mtime="$(stat -c %Y "$LOCAL_BIN/agy" 2>/dev/null || echo 0)"
+    local cache_file="${PREFIX:-/data/data/com.termux/files/usr}/tmp/agy_version_${mtime}.cache"
+    if [[ -f "$cache_file" ]]; then
       cat "$cache_file"
       return 0
     fi
     local ver
-    ver=$("$LOCAL_BIN/agy" --version 2>/dev/null | head -n 1 | tr -d '\r\n' || echo "unknown")
-    # agy binary overwrites agentapi on startup; immediately re-apply Termux shim fix
+    ver="$("$LOCAL_BIN/agy" --version 2>/dev/null | head -n 1 | tr -d '\r\n' || echo "unknown")"
     fix_agentapi 2>/dev/null || true
-    rm -f "$PREFIX/tmp"/agy_version_*.cache 2>/dev/null || true
+    rm -f "${PREFIX:-/data/data/com.termux/files/usr}/tmp"/agy_version_*.cache 2>/dev/null || true
     echo "$ver" > "$cache_file" 2>/dev/null || true
     echo "$ver"
   elif command -v agy >/dev/null 2>&1; then
@@ -32,44 +50,76 @@ get_agy_version() {
   fi
 }
 
+#######################################
+# Подсчитывает количество и объём устаревших бинарных копий agy.*.old.
+# Globals:
+#   LOCAL_BIN
+#   OLD_COUNT
+#   OLD_BYTES
+#   OLD_MB
+#######################################
 get_old_binaries_stats() {
   OLD_COUNT=0
   OLD_BYTES=0
-  if [ -d "$LOCAL_BIN" ]; then
-    while IFS= read -r f; do
-      [ -f "$f" ] || continue
+  local f sz
+  if [[ -d "$LOCAL_BIN" ]]; then
+    local prev_nullglob
+    prev_nullglob="$(shopt -p nullglob || true)"
+    shopt -s nullglob
+    for f in "$LOCAL_BIN"/agy.*.old; do
+      [[ -f "$f" ]] || continue
       OLD_COUNT=$((OLD_COUNT + 1))
-      sz=$(stat -c %s "$f" 2>/dev/null || echo 0)
+      sz="$(stat -c %s "$f" 2>/dev/null || echo 0)"
       OLD_BYTES=$((OLD_BYTES + sz))
-    done < <(find "$LOCAL_BIN" -maxdepth 1 -type f -name 'agy.*.old' 2>/dev/null)
+    done
+    eval "$prev_nullglob"
   fi
   OLD_MB=$((OLD_BYTES / 1048576))
 }
 
+#######################################
+# Подсчитывает размер директории ~/.gemini и число диалогов в brain.
+# Globals:
+#   HOME
+#   BRAIN_DIR
+#   GEMINI_MB
+#   CONV_COUNT
+#######################################
 get_gemini_stats() {
   local kb
-  kb=$(du -sk "$HOME/.gemini" 2>/dev/null | awk '{print $1}')
+  kb="$(du -sk "$HOME/.gemini" 2>/dev/null | awk '{print $1}')"
   GEMINI_MB=$(( ${kb:-0} / 1024 ))
   CONV_COUNT=0
-  if [ -d "$BRAIN_DIR" ]; then
-    CONV_COUNT=$(find "$BRAIN_DIR" -mindepth 1 -maxdepth 1 -type d 2>/dev/null | wc -l)
+  if [[ -d "$BRAIN_DIR" ]]; then
+    CONV_COUNT="$(find "$BRAIN_DIR" -mindepth 1 -maxdepth 1 -type d 2>/dev/null | wc -l)"
     CONV_COUNT=$((CONV_COUNT))
   fi
 }
 
+#######################################
+# Проверяет и при необходимости восстанавливает обёртку agentapi для Termux.
+# Globals:
+#   AGENTAPI_BIN
+#   AGENTAPI_STATUS
+#######################################
 check_agentapi_status() {
-  if [ ! -f "$AGENTAPI_BIN" ]; then
+  if [[ ! -f "$AGENTAPI_BIN" ]]; then
     fix_agentapi 2>/dev/null || true
   elif grep -q '^exec "/usr/local/bin/language_server_shim"' "$AGENTAPI_BIN" 2>/dev/null; then
     fix_agentapi 2>/dev/null || true
   fi
-  if [ -x "$AGENTAPI_BIN" ] && ! grep -q '^exec "/usr/local/bin/language_server_shim"' "$AGENTAPI_BIN" 2>/dev/null; then
+  if [[ -x "$AGENTAPI_BIN" ]] && ! grep -q '^exec "/usr/local/bin/language_server_shim"' "$AGENTAPI_BIN" 2>/dev/null; then
     AGENTAPI_STATUS="healthy"
   else
     AGENTAPI_STATUS="broken-path"
   fi
 }
 
+#######################################
+# Записывает совместимую с Termux обёртку agentapi.
+# Globals:
+#   AGENTAPI_BIN
+#######################################
 fix_agentapi() {
   mkdir -p "$(dirname "$AGENTAPI_BIN")"
   cat << 'EOF' > "$AGENTAPI_BIN"
@@ -92,6 +142,24 @@ EOF
   chmod 700 "$AGENTAPI_BIN"
 }
 
+#######################################
+# Проверяет доступность защиты от сна без вызова медленного IPC termux-wake-lock.
+# Globals:
+#   SHIELD_STATUS
+#######################################
+check_hyperos_shield() {
+  if command -v termux-wake-lock >/dev/null 2>&1; then
+    SHIELD_STATUS="wakelock-ready"
+  else
+    SHIELD_STATUS="process-guard-active"
+  fi
+}
+
+#######################################
+# Активирует блокировку сна CPU (termux-wake-lock).
+# Globals:
+#   SHIELD_STATUS
+#######################################
 enable_hyperos_shield() {
   if command -v termux-wake-lock >/dev/null 2>&1; then
     termux-wake-lock 2>/dev/null || true
@@ -101,78 +169,93 @@ enable_hyperos_shield() {
   fi
 }
 
+#######################################
+# Очищает устаревшие бинарники agy.*.old, дампы сбоев, временные файлы и старые логи.
+# Globals:
+#   LOCAL_BIN
+#   CRASH_DIR
+#   LOG_DIR
+#   HOME
+#   PREFIX
+#######################################
 do_clean() {
   get_old_binaries_stats
   local freed_bytes="$OLD_BYTES"
   local removed_old="$OLD_COUNT"
 
-  # 1. Remove stale agy.*.old binaries
-  if [ -d "$LOCAL_BIN" ]; then
+  if [[ -d "$LOCAL_BIN" ]]; then
     find "$LOCAL_BIN" -maxdepth 1 -type f -name 'agy.*.old' -exec rm -f {} + 2>/dev/null || true
   fi
 
-  # 2. Clean crash dumps and staging cache
-  if [ -d "$CRASH_DIR" ]; then
+  if [[ -d "$CRASH_DIR" ]]; then
     find "$CRASH_DIR" -type f -exec rm -f {} + 2>/dev/null || true
   fi
-  if [ -d "$HOME/.cache/antigravity/staging" ]; then
+  if [[ -d "$HOME/.cache/antigravity/staging" ]]; then
     find "$HOME/.cache/antigravity/staging" -type f -exec rm -f {} + 2>/dev/null || true
   fi
 
-  # 3. Clean stale tmp files in agent-viewer and $PREFIX/tmp
   find "$HOME/agent-viewer" -maxdepth 1 -type f -name '*.tmp.*' -exec rm -f {} + 2>/dev/null || true
-  find "$PREFIX/tmp" -maxdepth 1 -type f -name 'taskmgr_tmp_*' -mmin +60 -exec rm -f {} + 2>/dev/null || true
+  find "${PREFIX:-/data/data/com.termux/files/usr}/tmp" -maxdepth 1 -type f \( -name 'taskmgr_tmp_*' -o -name 'gh_curl_*' -o -name 'gh_payload_*' \) -mmin +5 -exec rm -f {} + 2>/dev/null || true
 
-  # 4. Keep only 10 most recent CLI logs
-  if [ -d "$LOG_DIR" ]; then
-    find "$LOG_DIR" -maxdepth 1 -type f -name 'cli-*.log' -printf '%T@ %p\n' 2>/dev/null | sort -nr | tail -n +11 | cut -d' ' -f2- | while IFS= read -r old_log; do
-      [ -f "$old_log" ] || continue
-      sz=$(stat -c %s "$old_log" 2>/dev/null || echo 0)
+  local old_log sz
+  if [[ -d "$LOG_DIR" ]]; then
+    while IFS= read -r old_log; do
+      [[ -f "$old_log" ]] || continue
+      sz="$(stat -c %s "$old_log" 2>/dev/null || echo 0)"
       freed_bytes=$((freed_bytes + sz))
       rm -f "$old_log" 2>/dev/null || true
-    done
+    done < <(find "$LOG_DIR" -maxdepth 1 -type f -name 'cli-*.log' -printf '%T@ %p\n' 2>/dev/null | sort -nr | tail -n +11 | cut -d' ' -f2-)
   fi
 
   local freed_mb=$((freed_bytes / 1048576))
   echo "✓ Cleanup complete: removed $removed_old stale binary backup(s), freed ~${freed_mb} MB (${freed_bytes} bytes)."
 }
 
+#######################################
+# Выводит диагностические метрики в формате JSON.
+#######################################
 print_json() {
   local ver
-  ver=$(get_agy_version)
+  ver="$(get_agy_version)"
   get_old_binaries_stats
   get_gemini_stats
   check_agentapi_status
-  enable_hyperos_shield
+  check_hyperos_shield
 
   local viewer_running="false"
   if curl -sf -o /dev/null -m 1 "http://127.0.0.1:8080/" 2>/dev/null; then
     viewer_running="true"
   fi
 
-  cat << EOF
-{
-  "agy_version": "$ver",
-  "gemini_dir_mb": $GEMINI_MB,
-  "conversations_count": $CONV_COUNT,
-  "old_binaries_count": $OLD_COUNT,
-  "old_binaries_mb": $OLD_MB,
-  "agentapi_status": "$AGENTAPI_STATUS",
-  "hyperos_shield": "$SHIELD_STATUS",
-  "viewer_running": $viewer_running
-}
-EOF
+  qjs -e '
+    const [ver, gMb, cCnt, oCnt, oMb, agSt, shSt, vRun] = scriptArgs;
+    console.log(JSON.stringify({
+      agy_version: ver,
+      gemini_dir_mb: parseInt(gMb, 10) || 0,
+      conversations_count: parseInt(cCnt, 10) || 0,
+      old_binaries_count: parseInt(oCnt, 10) || 0,
+      old_binaries_mb: parseInt(oMb, 10) || 0,
+      agentapi_status: agSt,
+      hyperos_shield: shSt,
+      viewer_running: vRun === "true"
+    }, null, 2));
+  ' "$ver" "$GEMINI_MB" "$CONV_COUNT" "$OLD_COUNT" "$OLD_MB" "$AGENTAPI_STATUS" "$SHIELD_STATUS" "$viewer_running"
 }
 
+#######################################
+# Выводит текстовый отчёт о состоянии окружения AGY и устройства.
+#######################################
 print_status() {
   local ver dev_name
-  ver=$(get_agy_version)
-  dev_name=$(getprop ro.product.marketname 2>/dev/null || true)
-  [ -z "$dev_name" ] && dev_name="$(getprop ro.product.manufacturer 2>/dev/null || echo 'Android') $(getprop ro.product.model 2>/dev/null || echo 'Device')"
+  ver="$(get_agy_version)"
+  dev_name="$(getprop ro.product.marketname 2>/dev/null || true)"
+  if [[ -z "$dev_name" ]]; then
+    dev_name="$(getprop ro.product.manufacturer 2>/dev/null || echo 'Android') $(getprop ro.product.model 2>/dev/null || echo 'Device')"
+  fi
   get_old_binaries_stats
   get_gemini_stats
   check_agentapi_status
-  enable_hyperos_shield
+  check_hyperos_shield
 
   printf "\033[1;34m=== [AGY Doctor — %s Health & Optimization] ===\033[0m\n" "$dev_name"
   printf "• \033[1mAGY CLI Version:\033[0m      %s\n" "$ver"
@@ -182,36 +265,93 @@ print_status() {
   printf "• \033[1mZeroG Wake Shield:\033[0m    %s\n" "$SHIELD_STATUS"
 }
 
-CMD="${1:-status}"
-case "$CMD" in
-  status|check)
-    print_status
-    ;;
-  clean)
-    do_clean
-    ;;
-  fix)
-    fix_agentapi
-    enable_hyperos_shield
-    do_clean
-    echo "✓ AGY environment repaired and optimized."
-    ;;
-  json)
-    print_json
-    ;;
-  -h|--help|help)
-    cat << 'EOF'
-Usage: agy-doctor [status|clean|fix|json]
+#######################################
+# Выводит справку по использованию agy-doctor.
+#######################################
+show_help() {
+  cat << 'EOF'
+Использование: 0g system doctor [--format=text|json]
+               0g system clean
+               0g system fix
 
-Commands:
-  status    Show Antigravity & ZeroG Android health diagnostics
-  clean     Remove stale agy.*.old binaries, crash dumps, and old logs
-  fix       Repair agentapi wrapper, enable wake-lock, and run clean
-  json      Output health metrics as JSON for ZeroG PWA Control Center
+Диагностика, очистка кэша и восстановление окружения Antigravity на устройстве.
+
+Команды:
+  status    Показать диагностику состояния AGY и устройства
+  clean     Удалить устаревшие бинарники agy.*.old, дампы сбоев и старые логи
+  fix       Восстановить обёртку agentapi, включить защиту от сна и очистить кэш
+  json      Вывести метрики здоровья в формате JSON
+
+Флаги:
+  --format=FORMAT   Формат вывода: text (по умолчанию) или json
+  -h, --help        Показать эту справку
 EOF
-    ;;
-  *)
-    echo "Unknown command: $CMD" >&2
-    exit 1
-    ;;
-esac
+}
+
+#######################################
+# Точка входа скрипта agy-doctor.
+# Arguments:
+#   $@ - Аргументы командной строки
+#######################################
+main() {
+  local cmd="status"
+  local format="text"
+
+  while (( $# > 0 )); do
+    case "$1" in
+      status|check|clean|fix|json|version)
+        cmd="$1"
+        shift
+        ;;
+      --format=*)
+        format="${1#*=}"
+        shift
+        ;;
+      --format)
+        [[ $# -ge 2 ]] || { err "Флаг --format требует значение (text или json)."; exit 2; }
+        format="$2"
+        shift 2
+        ;;
+      --json)
+        format="json"
+        shift
+        ;;
+      -h|--help|help)
+        show_help
+        exit 0
+        ;;
+      *)
+        err "Неизвестная команда или флаг: $1"
+        show_help >&2
+        exit 2
+        ;;
+    esac
+  done
+
+  if [[ "$format" == "json" ]] && [[ "$cmd" == "status" || "$cmd" == "check" ]]; then
+    cmd="json"
+  fi
+
+  case "$cmd" in
+    status|check)
+      print_status
+      ;;
+    clean)
+      do_clean
+      ;;
+    fix)
+      fix_agentapi
+      enable_hyperos_shield
+      do_clean
+      echo "✓ AGY environment repaired and optimized."
+      ;;
+    json)
+      print_json
+      ;;
+    version)
+      get_agy_version
+      ;;
+  esac
+}
+
+main "$@"
