@@ -1,0 +1,161 @@
+#!/data/data/com.termux/files/usr/bin/bash
+#
+# Обёртка автоматического переключения с облачного чата (agy) на локальную модель (agy-smart).
+# Соответствует Google Shell Style Guide.
+set -e
+
+readonly REAL_AGY="$HOME/.local/bin/agy"
+readonly MICROAGY="$HOME/taskmgr/bin/microagy"
+
+readonly C_RST="\033[0m"
+readonly C_BOLD="\033[1m"
+readonly C_YELLOW="\033[33m"
+readonly C_CYAN="\033[36m"
+
+#######################################
+# Проверяет наличие интернет-соединения (таймаут 3 сек на пробу для пробуждения Wi-Fi/LTE).
+# Globals:
+#   SIMULATE_OFFLINE
+#   SIMULATE_ONLINE
+# Returns:
+#   0 при наличии сети, 1 при отсутствии
+#######################################
+check_internet() {
+  [[ "${SIMULATE_OFFLINE:-0}" == "1" ]] && return 1
+  [[ "${SIMULATE_ONLINE:-0}" == "1" ]] && return 0
+  curl -sfI --connect-timeout 3 -m 4 "https://connectivitycheck.gstatic.com/generate_204" >/dev/null 2>&1 || \
+    curl -sfI --connect-timeout 3 -m 4 "https://www.google.com/generate_204" >/dev/null 2>&1 || \
+    curl -sfI --connect-timeout 3 -m 4 "https://1.1.1.1" >/dev/null 2>&1
+}
+
+#######################################
+# Извлекает последний запрос пользователя из transcript.jsonl, если ход завершился ошибкой.
+# Globals:
+#   HOME
+#   TEST_LATEST_TR
+# Outputs:
+#   Текст последнего необработанного запроса на stdout
+#######################################
+get_last_failed_user_query() {
+  local latest_tr
+  # shellcheck disable=SC2012
+  latest_tr="${TEST_LATEST_TR:-$(ls -t "$HOME"/.gemini/antigravity-cli/brain/*/.system_generated/logs/transcript.jsonl 2>/dev/null | head -n 1 || true)}"
+  [[ -s "$latest_tr" ]] || return 0
+
+  tail -n 35 "$latest_tr" 2>/dev/null | awk '
+    { lines[NR] = $0 }
+    END {
+      last_u = 0; q = "";
+      for (i = NR; i >= 1; i--) {
+        if (lines[i] ~ /"type":"USER_INPUT"/) {
+          last_u = i;
+          if (match(lines[i], /<USER_REQUEST>[^<]+/)) {
+            s = substr(lines[i], RSTART + 14, RLENGTH - 14);
+            gsub(/\\n/, " ", s);
+            gsub(/\\"/, "\"", s);
+            sub(/^[ \t\r\n]+/, "", s);
+            sub(/[ \t\r\n]+$/, "", s);
+            q = s;
+          }
+          break;
+        }
+      }
+      if (last_u == 0 || q == "") exit 0;
+
+      has_error = 0;
+      has_success = 0;
+      for (i = last_u + 1; i <= NR; i++) {
+        if (lines[i] ~ /"type":"ERROR_MESSAGE"/ || lines[i] ~ /"status":"ERROR"/ || lines[i] ~ /"error":/) {
+          has_error = 1;
+        }
+        if (lines[i] ~ /"source":"MODEL"/ && (lines[i] ~ /"content":/ || lines[i] ~ /"tool_calls":/ || lines[i] ~ /"output_tokens":[1-9]/)) {
+          has_success = 1;
+        }
+      }
+
+      if (has_error && !has_success) {
+        print q;
+      }
+    }
+  '
+}
+
+#######################################
+# Переключает выполнение на локальную модель (Google Gemma-3-1B).
+# Globals:
+#   MICROAGY
+#   C_BOLD
+#   C_YELLOW
+#   C_CYAN
+#   C_RST
+# Arguments:
+#   $1 - Причина переключения
+#   $@ - Остальные аргументы для передачи локальной модели
+#######################################
+switch_to_local() {
+  local reason="$1"
+  shift || true
+  printf "%b%b⚡ [Auto-Fallback: %s] → Переключение на локальную модель (Google Gemma-3-1B • Kryo Gold)%b\n" \
+    "$C_BOLD" "$C_YELLOW" "$reason" "$C_RST" >&2
+  if (( $# > 0 )); then
+    exec "$MICROAGY" "$@"
+  else
+    local last_q
+    last_q="$(get_last_failed_user_query)"
+    if [[ -n "$last_q" ]]; then
+      printf "%b↻ Подхватываю последний запрос из чата: «%s»%b\n" "$C_CYAN" "$last_q" "$C_RST" >&2
+      "$MICROAGY" "$last_q" || true
+    fi
+    exec "$MICROAGY" chat
+  fi
+}
+
+#######################################
+# Точка входа agy-smart.
+# Arguments:
+#   $@ - Аргументы командной строки
+#######################################
+main() {
+  local force_online=0
+  if [[ "${1:-}" == "--online" || "${1:-}" == "--cloud" ]]; then
+    force_online=1
+    shift
+  fi
+
+  case "${1:-}" in
+    -v|--version|-h|--help|help|version)
+      exec "$REAL_AGY" "$@"
+      ;;
+  esac
+
+  if (( force_online == 0 )) && ! check_internet; then
+    switch_to_local "Нет интернета (Offline)" "$@"
+  fi
+
+  if [[ "${SIMULATE_QUOTA_EXCEEDED:-0}" == "1" ]]; then
+    switch_to_local "Превышен лимит облачных токенов (Quota 429)" "$@"
+  fi
+
+  local exit_code=0
+  "$REAL_AGY" "$@" || exit_code=$?
+
+  if (( exit_code != 0 )); then
+    if ! check_internet; then
+      switch_to_local "Обрыв соединения с интернетом" "$@"
+    else
+      switch_to_local "Лимит облака / Ошибка API (код $exit_code)" "$@"
+    fi
+  fi
+
+  local failed_q
+  failed_q="$(get_last_failed_user_query)"
+  if [[ -n "$failed_q" ]]; then
+    switch_to_local "Сбой облачного ответа (перехват последнего запроса)" "$failed_q"
+  fi
+}
+
+if [[ "${1:-}" == "--source-only" ]]; then
+  return 0 2>/dev/null || exit 0
+fi
+
+main "$@"
