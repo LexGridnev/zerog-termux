@@ -2,6 +2,7 @@
 <html lang="ru">
 <head>
   <meta charset="utf-8">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; connect-src 'self' http://127.0.0.1:*; object-src 'none'; base-uri 'self'; frame-ancestors 'none';">
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=5.0, user-scalable=yes">
   <meta name="theme-color" content="#0d1117">
   <meta name="mobile-web-app-capable" content="yes">
@@ -815,6 +816,7 @@
         <button class="tab-btn" id="tab-history" onclick="switchTab('history')">🕒 История</button>
         <button class="tab-btn" id="tab-logs" onclick="switchTab('logs')">📜 Логи</button>
         <button class="tab-btn" id="tab-tasks" onclick="switchTab('tasks')">📊 Диспетчер</button>
+        <button class="tab-btn" id="tab-codespeak" onclick="switchTab('codespeak')">🚀 CodeSpeak</button>
       </nav>
     </div>
     <div class="header-actions">
@@ -978,6 +980,15 @@
           <div id="agy-storage-val" style="font-size:12px; color:var(--text-muted); margin-top:4px;">.gemini: -- MB | 0 old bins</div>
         </div>
 
+        <div class="vital-card" id="ai-daemon-card">
+          <div class="vital-title" style="display:flex; justify-content:space-between; align-items:center;">
+            <span>Local LLM v2 (llama-server)</span>
+            <span id="ai-daemon-badge" class="badge-status badge-stopped">STOPPED</span>
+          </div>
+          <div class="vital-val" id="ai-daemon-val" style="font-size:14px;">--</div>
+          <div id="ai-daemon-detail" style="font-size:11px; color:var(--text-muted); margin-top:4px;">UDS / KV-slots: --</div>
+        </div>
+
         <div class="vital-card">
           <div class="vital-title">Время работы (Uptime)</div>
           <div class="vital-val" id="sys-uptime" style="font-size:13px; font-weight:normal; line-height:1.4;">--</div>
@@ -1049,6 +1060,78 @@
         </div>
       </div>
     </section>
+
+    <!-- 5. View: CodeSpeak Vibe-Coding & Sessions Integration -->
+    <section id="view-codespeak" style="display:none">
+      <div class="vitals-grid">
+        <div class="vital-card">
+          <div class="vital-title">CodeSpeak Helper (:54321)</div>
+          <div style="display:flex; justify-content:space-between; align-items:center;">
+            <div class="vital-val" id="cs-status-val">Проверка...</div>
+            <span id="cs-status-badge" class="badge-status badge-done">--</span>
+          </div>
+          <div style="font-size:11px; color:var(--text-muted); margin-top:4px;" id="cs-phase-val">Фаза: --</div>
+        </div>
+        <div class="vital-card">
+          <div class="vital-title">Проиндексировано проектов</div>
+          <div class="vital-val" id="cs-projects-count">0</div>
+          <div style="font-size:11px; color:var(--text-muted); margin-top:4px;" id="cs-avg-vibeness">Средний Vibeness: --</div>
+        </div>
+        <div class="vital-card">
+          <div class="vital-title">Сессии Antigravity (AGY)</div>
+          <div class="vital-val" id="cs-sessions-count">0</div>
+          <div style="font-size:11px; color:var(--text-muted); margin-top:4px;" id="cs-messages-count">0 сообщений / 0 правок</div>
+        </div>
+      </div>
+
+      <div class="card">
+        <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:12px; gap:8px; flex-wrap:wrap;">
+          <div>
+            <h2 style="margin:0; border:none; padding:0; font-size:1.3em;">🚀 Проекты и метрики CodeSpeak (Antigravity Sessions)</h2>
+            <div style="font-size:12px; color:var(--text-muted); margin-top:2px;">Локальный мост Antigravity → CodeSpeak Helper (<code>127.0.0.1:54321</code>)</div>
+          </div>
+          <div style="display:flex; gap:8px; align-items:center; flex-wrap:wrap;">
+            <a id="codespeak-open-app-btn" class="btn" href="https://app.codespeak.dev/projects?helperPort=54321&source=npx" target="_blank" rel="noopener" style="text-decoration:none; background:#1f6feb; color:#fff; border-color:#388bfd;">🌐 Открыть в app.codespeak.dev</a>
+            <button class="btn" onclick="loadCodeSpeakData().finally(() => loadCodeSpeakSpecs());">↻ Обновить</button>
+          </div>
+        </div>
+
+        <div style="overflow-x:auto;">
+          <table id="codespeak-projects-table" class="taskmgr-table">
+            <thead>
+              <tr>
+                <th>ПРОЕКТ (ПУТЬ)</th>
+                <th>VIBENESS %</th>
+                <th>ФАЙЛЫ</th>
+                <th>СЕССИИ</th>
+                <th>СООБЩЕНИЯ (USER/ALL)</th>
+                <th>ТОКЕНЫ</th>
+                <th>ПРАВКИ (EDITS)</th>
+                <th>СТАТУС</th>
+              </tr>
+            </thead>
+            <tbody id="codespeak-projects-tbody">
+              <tr><td colspan="8" style="text-align:center; padding:20px; color:var(--text-muted);">Загрузка проектов CodeSpeak...</td></tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+
+      <div class="card">
+        <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:12px; gap:8px; flex-wrap:wrap;">
+          <div>
+            <h2 style="margin:0; border:none; padding:0; font-size:1.3em;">📜 Спецификации проектов (CodeSpeak .cs.md & Requirements)</h2>
+            <div style="font-size:12px; color:var(--text-muted); margin-top:2px;">Формальные спецификации (<code>.cs.md</code>) и требования Spindle (<code>requirements.json</code>), извлечённые из сессий и исходного кода</div>
+          </div>
+          <div style="display:flex; gap:8px; align-items:center;">
+            <span id="cs-specs-summary" class="badge-status badge-done">--</span>
+          </div>
+        </div>
+        <div id="codespeak-specs-container" style="display:flex; flex-direction:column; gap:12px;">
+          <div style="text-align:center; padding:16px; color:var(--text-muted);">Загрузка спецификаций CodeSpeak...</div>
+        </div>
+      </div>
+    </section>
   </main>
 
   <!-- Process Details Modal -->
@@ -1078,9 +1161,15 @@
     let isFetching = false;
 
     // Поддержка URL параметров: ?file=... или ?tab=...
+    function isSafeLocalFile(f) {
+      return typeof f === 'string' && /^[a-zA-Z0-9_./-]+$/.test(f) && !f.includes('..') && !f.startsWith('/');
+    }
     const urlParams = new URLSearchParams(window.location.search);
     if (urlParams.has('file')) {
-      TARGET_FILE = urlParams.get('file');
+      const reqFile = urlParams.get('file');
+      if (isSafeLocalFile(reqFile)) {
+        TARGET_FILE = reqFile;
+      }
     }
 
     // Управление размером шрифта
@@ -1137,7 +1226,7 @@
 
     // Управление многодокументными вкладками (TabBar в стиле mdviewer-mj)
     let openDocTabs = [
-      { url: 'latest.md', title: 'latest.md' }
+      { url: TARGET_FILE, title: (TARGET_FILE.split('/').pop() || 'latest.md') }
     ];
     let activeDocTabIndex = 0;
 
@@ -1185,6 +1274,7 @@
     }
 
     function openDocumentInTab(url, title) {
+      if (!isSafeLocalFile(url)) return;
       const existingIdx = openDocTabs.findIndex(t => t.url === url);
       if (existingIdx !== -1) {
         activeDocTabIndex = existingIdx;
@@ -1300,6 +1390,8 @@
       document.getElementById('view-history').style.display = (tab === 'history') ? 'block' : 'none';
       document.getElementById('view-logs').style.display = (tab === 'logs') ? 'block' : 'none';
       document.getElementById('view-tasks').style.display = (tab === 'tasks') ? 'block' : 'none';
+      const csView = document.getElementById('view-codespeak');
+      if (csView) csView.style.display = (tab === 'codespeak') ? 'block' : 'none';
 
       if (tab === 'agents') {
         loadAgentWorkspace();
@@ -1309,8 +1401,276 @@
         loadLogs();
       } else if (tab === 'tasks') {
         loadTaskManagerData();
+      } else if (tab === 'codespeak') {
+        loadCodeSpeakData().finally(() => loadCodeSpeakSpecs());
       } else if (tab === 'report') {
         forceReload();
+      }
+    }
+
+    let latestCodeSpeakByPath = {};
+
+    async function fetchWithTimeout(url, timeoutMs = 500) {
+      const ctrl = (typeof AbortController !== 'undefined') ? new AbortController() : null;
+      const timer = ctrl ? setTimeout(() => ctrl.abort(), timeoutMs) : null;
+      try {
+        return await fetch(url, ctrl ? { cache: 'no-store', signal: ctrl.signal } : { cache: 'no-store' });
+      } finally {
+        if (timer) clearTimeout(timer);
+      }
+    }
+
+    async function discoverCodeSpeakHelper(portsToProbe) {
+      const results = await Promise.all(portsToProbe.map(async (port) => {
+        try {
+          const [projResp, statResp] = await Promise.all([
+            fetchWithTimeout(`http://127.0.0.1:${port}/api/v2/projects`, 500),
+            fetchWithTimeout(`http://127.0.0.1:${port}/api/v2/scan/status`, 500)
+          ]);
+          if (projResp.ok && statResp.ok) {
+            const [projects, scanStatus] = await Promise.all([projResp.json(), statResp.json()]);
+            if (Array.isArray(projects)) {
+              return { port, projects, scanStatus };
+            }
+          }
+        } catch (_) {}
+        return null;
+      }));
+      return results.find(Boolean) || null;
+    }
+
+    function renderTopWordsHtml(words) {
+      if (!Array.isArray(words) || words.length === 0) return '';
+      const chips = words.slice(0, 4).map((w) => {
+        const label = (typeof w === 'string') ? w : `${w.word} (${w.count})`;
+        return `<span class="badge-status badge-done" style="font-size:10px; padding:1px 6px; text-transform:none;">#${escapeHtml(label)}</span>`;
+      }).join(' ');
+      return `<div style="display:flex; gap:4px; flex-wrap:wrap; margin-top:4px;">${chips}</div>`;
+    }
+
+    async function loadCodeSpeakData() {
+      const tbody = document.getElementById('codespeak-projects-tbody');
+      try {
+        let projects = null;
+        let scanStatus = null;
+        let helperRunning = false;
+        let activePort = 54321;
+        let snapData = null;
+
+        try {
+          const snapResp = await fetch('codespeak.json?_t=' + Date.now(), { cache: 'no-store' });
+          if (snapResp.ok) {
+            snapData = await snapResp.json();
+            if (snapData && typeof snapData.port === 'number') {
+              activePort = snapData.port;
+            }
+          }
+        } catch (_) {}
+
+        const snapWordsByPath = {};
+        for (const sp of ((snapData && Array.isArray(snapData.projects)) ? snapData.projects : [])) {
+          if (sp && sp.path && Array.isArray(sp.topWords)) {
+            snapWordsByPath[sp.path] = sp.topWords;
+          }
+        }
+
+        const defaultPorts = [54321, 54322, 54323, 54324, 54325];
+        const portsToProbe = [activePort, ...defaultPorts].filter((p, idx, arr) => arr.indexOf(p) === idx);
+        const liveHit = await discoverCodeSpeakHelper(portsToProbe);
+
+        if (liveHit) {
+          projects = liveHit.projects;
+          scanStatus = liveHit.scanStatus;
+          helperRunning = true;
+          activePort = liveHit.port;
+          await Promise.all(projects.map(async (p) => {
+            try {
+              const wRes = await fetchWithTimeout(`http://127.0.0.1:${activePort}/api/v2/projects/${encodeURIComponent(p.path)}/words`, 500);
+              if (wRes.ok) {
+                const wJson = await wRes.json();
+                p.topWords = Object.entries(wJson.freq || {})
+                  .sort((a, b) => b[1] - a[1])
+                  .slice(0, 6)
+                  .map(([word, count]) => ({ word, count }));
+              }
+            } catch (_) {}
+            if (!Array.isArray(p.topWords) && snapWordsByPath[p.path]) {
+              p.topWords = snapWordsByPath[p.path];
+            }
+          }));
+        } else if (snapData) {
+          projects = snapData.projects || [];
+          scanStatus = snapData.scanStatus || {};
+          helperRunning = Boolean(snapData.helperRunning);
+        } else {
+          projects = [];
+          scanStatus = { phase: 'offline' };
+        }
+
+        latestCodeSpeakByPath = {};
+        for (const p of projects) {
+          if (p && p.path) latestCodeSpeakByPath[p.path] = p;
+        }
+
+        const openBtn = document.getElementById('codespeak-open-app-btn');
+        if (openBtn) {
+          openBtn.href = `https://app.codespeak.dev/projects?helperPort=${activePort}&source=npx`;
+        }
+
+        const statusVal = document.getElementById('cs-status-val');
+        const statusBadge = document.getElementById('cs-status-badge');
+        const phaseVal = document.getElementById('cs-phase-val');
+        if (statusVal) statusVal.textContent = helperRunning ? `127.0.0.1:${activePort}` : (projects.length > 0 ? 'Кэш (Offline)' : 'Снимок (Offline)');
+        if (statusBadge) {
+          statusBadge.textContent = helperRunning ? 'ONLINE' : (projects.length > 0 ? 'CACHED' : 'OFFLINE');
+          statusBadge.className = 'badge-status ' + (helperRunning ? 'badge-running' : 'badge-stopped');
+        }
+        if (phaseVal) phaseVal.textContent = `Фаза сканера: ${scanStatus.phase || 'done'}`;
+
+        const projCountEl = document.getElementById('cs-projects-count');
+        if (projCountEl) projCountEl.textContent = String(projects.length);
+
+        const avgVibeness = projects.length
+          ? Math.round(projects.reduce((sum, p) => sum + (p.vibenessPercent || 0), 0) / projects.length)
+          : 0;
+        const avgVibeEl = document.getElementById('cs-avg-vibeness');
+        if (avgVibeEl) avgVibeEl.textContent = `Средний Vibeness: ${avgVibeness}%`;
+
+        let totalSessions = 0;
+        let totalMessages = 0;
+        let totalEdits = 0;
+        for (const p of projects) {
+          totalSessions += (p.sessionCount || 0);
+          totalMessages += (p.messageCount || 0);
+          totalEdits += (p.editCallCount || 0);
+        }
+        const sessEl = document.getElementById('cs-sessions-count');
+        if (sessEl) sessEl.textContent = `${totalSessions} сессий`;
+        const msgEl = document.getElementById('cs-messages-count');
+        if (msgEl) msgEl.textContent = `${totalMessages} сообщений / ${totalEdits} правок`;
+
+        if (!tbody) return;
+        if (projects.length === 0) {
+          tbody.innerHTML = '<tr><td colspan="8" style="text-align:center; padding:16px; color:var(--text-muted);">Нет проиндексированных проектов. Запустите <code>agy-codespeak-export</code>.</td></tr>';
+          return;
+        }
+
+        let html = '';
+        for (const p of projects) {
+          const vibePct = (p.vibenessPercent != null) ? p.vibenessPercent : 0;
+          const filesStr = `${p.vibedFileCount ?? 0} / ${p.totalFileCount ?? 0}`;
+          const calcBadge = (p.calculationStatus === 'done') ? 'badge-running' : 'badge-done';
+          const wordsHtml = renderTopWordsHtml(p.topWords);
+          html += `
+            <tr>
+              <td>
+                <div style="font-weight:600; color:var(--heading);">${escapeHtml(p.path || '')}</div>
+                ${wordsHtml}
+              </td>
+              <td style="min-width:130px;">
+                <div style="display:flex; align-items:center; gap:8px;">
+                  <span style="font-weight:700; min-width:34px;">${vibePct}%</span>
+                  <div class="progress-bar-bg" style="flex:1; margin:0;">
+                    <div class="progress-bar-fill" style="background:#238636; width:${Math.min(100, vibePct)}%;"></div>
+                  </div>
+                </div>
+              </td>
+              <td>${escapeHtml(filesStr)}</td>
+              <td>${p.sessionCount || 0}</td>
+              <td>${p.userMessageCount || 0} / ${p.messageCount || 0}</td>
+              <td>${p.outputTokens || 0}</td>
+              <td>${p.editCallCount || 0}</td>
+              <td><span class="badge-status ${calcBadge}">${escapeHtml(String(p.calculationStatus || 'done').toUpperCase())}</span></td>
+            </tr>
+          `;
+        }
+        tbody.innerHTML = html;
+      } catch (err) {
+        if (tbody) tbody.innerHTML = `<tr><td colspan="8" style="color:var(--danger); padding:16px;">Ошибка загрузки данных CodeSpeak: ${escapeHtml(err.message)}</td></tr>`;
+      }
+    }
+
+    async function loadCodeSpeakSpecs() {
+      const container = document.getElementById('codespeak-specs-container');
+      const summaryEl = document.getElementById('cs-specs-summary');
+      if (!container) return;
+      try {
+        const resp = await fetch('codespeak_specs.json?_t=' + Date.now(), { cache: 'no-store' });
+        if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+        const data = await resp.json();
+        const projects = Array.isArray(data.projects) ? data.projects : [];
+        if (projects.length === 0) {
+          if (summaryEl) summaryEl.textContent = '0 SPECS';
+          container.innerHTML = '<div style="padding:16px; color:var(--text-muted);">Спецификации не найдены. Запустите <code>agy-codespeak-specs --index-json</code>.</div>';
+          return;
+        }
+
+        const totalSpecs = projects.reduce((acc, p) => acc + ((p.specs || []).length), 0);
+        const totalReqs = projects.reduce((acc, p) => acc + ((p.requirements || []).length), 0);
+        if (summaryEl) {
+          summaryEl.textContent = `${totalSpecs} .cs.md • ${totalReqs} REQ`;
+          summaryEl.className = 'badge-status badge-running';
+        }
+
+        let html = '';
+        for (const proj of projects) {
+          const specs = proj.specs || [];
+          const reqs = proj.requirements || [];
+          const tele = { ...(proj.telemetry || {}), ...(latestCodeSpeakByPath[proj.path] || {}) };
+          const vibeness = (tele.vibenessPercent != null) ? `${tele.vibenessPercent}%` : '--';
+          const specWordsHtml = renderTopWordsHtml(tele.topWords);
+
+          const specButtons = specs.map(s => {
+            if (isSafeLocalFile(s.url)) {
+              const titleAttr = escapeJsAttr(`${proj.name}: ${s.file}`);
+              const urlAttr = escapeJsAttr(s.url);
+              return `<button class="btn" style="font-size:12px; padding:4px 10px;" onclick="openDocumentInTab('${urlAttr}', '${titleAttr}')">📄 ${escapeHtml(s.file)}</button>`;
+            }
+            return `<span class="badge-status badge-done">${escapeHtml(s.file)}</span>`;
+          }).join(' ');
+
+          const reqRows = reqs.map(r => {
+            const codeRefs = (r.code || []).map(c => `${c.file}:L${c.lines[0]}-${c.lines[1]}`).join(', ');
+            return `
+              <div style="border-top:1px solid var(--border); padding:8px 0;">
+                <div style="display:flex; justify-content:space-between; gap:8px; align-items:flex-start; flex-wrap:wrap;">
+                  <div style="font-weight:600; color:var(--heading); flex:1;">
+                    <span class="badge-status badge-done" style="margin-right:6px;">${escapeHtml(String(r.category || 'req').toUpperCase())}</span>
+                    ${escapeHtml(r.statement || '')}
+                  </div>
+                  <code style="font-size:11px; color:var(--accent);">${escapeHtml(codeRefs)}</code>
+                </div>
+                <div style="font-size:12px; color:var(--text-muted); margin-top:4px;">
+                  💬 Цитата: «${escapeHtml(r.quote || '')}» · <code>${escapeHtml(r.specFile || '')}</code>
+                </div>
+              </div>
+            `;
+          }).join('');
+
+          html += `
+            <div style="border:1px solid var(--border); border-radius:8px; padding:12px 14px; background:rgba(255,255,255,0.02);">
+              <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:8px; margin-bottom:10px;">
+                <div>
+                  <strong style="font-size:1.05em; color:var(--heading);">${escapeHtml(proj.name || '')}</strong>
+                  <span style="font-size:12px; color:var(--text-muted); margin-left:8px;">${escapeHtml(proj.path || '')} · Vibeness ${escapeHtml(vibeness)} · ${reqs.length} требований</span>
+                  ${specWordsHtml}
+                </div>
+                <div style="display:flex; gap:6px; flex-wrap:wrap;">${specButtons}</div>
+              </div>
+              <details>
+                <summary style="cursor:pointer; font-size:12px; color:var(--accent); user-select:none;">Показать извлечённые требования (${reqs.length}) и ссылки на код</summary>
+                <div style="margin-top:8px;">${reqRows}</div>
+              </details>
+            </div>
+          `;
+        }
+        container.innerHTML = html;
+      } catch (err) {
+        if (summaryEl) {
+          summaryEl.textContent = 'ERR';
+          summaryEl.className = 'badge-status badge-stopped';
+        }
+        container.innerHTML = `<div style="color:var(--danger); padding:12px;">Ошибка загрузки codespeak_specs.json: ${escapeHtml(err.message)}</div>`;
       }
     }
 
@@ -1369,6 +1729,26 @@
           }
         }
 
+        // 1c. Render Local LLM v2 Daemon telemetry
+        if (taskMgrData.ai_daemon) {
+          const ai = taskMgrData.ai_daemon;
+          const isRunning = ai.status === 'RUNNING';
+          const aiBadge = document.getElementById('ai-daemon-badge');
+          if (aiBadge) {
+            aiBadge.textContent = ai.status || 'STOPPED';
+            aiBadge.className = `badge-status ${isRunning ? 'badge-running' : 'badge-stopped'}`;
+          }
+          const aiVal = document.getElementById('ai-daemon-val');
+          if (aiVal) {
+            aiVal.textContent = `${ai.preset || 'fast-1b'} • ${ai.mem_available_mb || 0} MB free`;
+          }
+          const aiDet = document.getElementById('ai-daemon-detail');
+          if (aiDet) {
+            const slotCount = Array.isArray(ai.slots) ? ai.slots.length : 0;
+            aiDet.textContent = `KV-slots: ${slotCount} | UDS: ${(ai.socket || '').split('/').pop() || 'llama.sock'}`;
+          }
+        }
+
         // 2. Render Supervised Tasks
         renderSupervisedTasks(taskMgrData.supervised_tasks || []);
 
@@ -1402,7 +1782,7 @@
             <td>${escapeHtml(timeShort)}</td>
             <td style="max-width:250px; overflow:hidden; text-overflow:ellipsis;" title="${escapeHtml(t.command)}">${escapeHtml(t.command)}</td>
             <td>
-              <button class="btn" style="padding:2px 7px; font-size:10px;" onclick="viewTaskLog('${escapeHtml(t.name)}')">Лог</button>
+              <button class="btn" style="padding:2px 7px; font-size:10px;" onclick="viewTaskLog('${escapeJsAttr(t.name)}')">Лог</button>
             </td>
           </tr>
         `;
@@ -1461,7 +1841,7 @@
             <td style="color:var(--heading); font-weight:500;">${escapeHtml(p.comm)}</td>
             <td>
               <button class="btn" style="padding:2px 7px; font-size:10px;" onclick="showProcessModal(${p.pid})">Инфо</button>
-              <button class="btn" style="padding:2px 7px; font-size:10px; color:#ff8080;" onclick="killProcessPrompt(${p.pid}, '${escapeHtml(p.comm)}')">✕</button>
+              <button class="btn" style="padding:2px 7px; font-size:10px; color:#ff8080;" onclick="killProcessPrompt(${p.pid}, '${escapeJsAttr(p.comm)}')">✕</button>
             </td>
           </tr>
         `;
@@ -1581,7 +1961,7 @@ Time:       ${p.time}
         const isCurrent = (TARGET_FILE === item.url);
         const sizeKb = (item.size / 1024).toFixed(1) + ' KB';
         html += `
-          <div class="history-card" onclick="openReport('${escapeHtml(item.url)}')">
+          <div class="history-card" onclick="openReport('${escapeJsAttr(item.url)}')">
             <div>
               <div class="history-title">${escapeHtml(item.title)} ${isCurrent ? '<span style="font-size:10px; background:#238636; color:#fff; padding:1px 6px; border-radius:10px; margin-left:6px;">ТЕКУЩИЙ</span>' : ''}</div>
               <div class="history-meta">
@@ -1590,7 +1970,7 @@ Time:       ${p.time}
                 <span>💾 ${sizeKb}</span>
               </div>
             </div>
-            <button class="btn" onclick="event.stopPropagation(); openReport('${escapeHtml(item.url)}')">Открыть</button>
+            <button class="btn" onclick="event.stopPropagation(); openReport('${escapeJsAttr(item.url)}')">Открыть</button>
           </div>
         `;
       }
@@ -1690,7 +2070,7 @@ Time:       ${p.time}
         const statusBadge = entry.isNew ? '<span class="agent-badge new">New</span>' : (entry.unread ? '<span class="agent-badge changed">Changed</span>' : '');
 
         html += `
-          <div class="agent-card" onclick="openAgentDoc('${escapeHtml(entry.path)}', '${escapeHtml(entry.title)}')">
+          <div class="agent-card" onclick="openAgentDoc('${escapeJsAttr(entry.path)}', '${escapeJsAttr(entry.title)}')">
             <div class="agent-card-header">
               <div style="display:flex; align-items:center; gap:8px;">
                 <span class="agent-kind-tag kind-${escapeHtml(entry.kind)}">${icon} ${escapeHtml(kindLabel)}</span>
@@ -1774,7 +2154,7 @@ Time:       ${p.time}
       const select = document.getElementById('log-select');
       const logUrl = select.value;
       const pre = document.getElementById('log-output');
-      if (!logUrl) return;
+      if (!logUrl || !isSafeLocalFile(logUrl)) return;
 
       try {
         const resp = await fetch(logUrl + '?_t=' + Date.now(), { cache: 'no-store' });
@@ -1792,7 +2172,7 @@ Time:       ${p.time}
     mermaid.initialize({
       startOnLoad: false,
       theme: 'dark',
-      securityLevel: 'loose',
+      securityLevel: 'strict',
       fontFamily: '-apple-system, BlinkMacSystemFont, Segoe UI, Roboto, sans-serif'
     });
 
@@ -1804,6 +2184,11 @@ Time:       ${p.time}
         .replace(/>/g, "&gt;")
         .replace(/"/g, "&quot;")
         .replace(/'/g, "&#39;");
+    }
+
+    function escapeJsAttr(str) {
+      if (!str) return '';
+      return escapeHtml(String(str).replace(/\\/g, '\\\\').replace(/'/g, "\\'").replace(/\r?\n/g, ' '));
     }
 
     // Настройка Marked v15+ через marked.use
@@ -1904,7 +2289,7 @@ Time:       ${p.time}
         const svgId = 'svg-' + node.id;
         try {
           const { svg } = await mermaid.render(svgId, rawCode);
-          node.outerHTML = svg;
+          node.outerHTML = sanitizeHtml(svg);
         } catch (mErr) {
           console.error('Mermaid render error:', mErr);
           node.innerHTML = `<span style="color:var(--danger)">Ошибка синтаксиса диаграммы: ${escapeHtml(mErr.message)}</span><pre style="margin-top:8px">${escapeHtml(rawCode)}</pre>`;
@@ -1912,6 +2297,30 @@ Time:       ${p.time}
           const tempDiv = document.getElementById('d' + svgId);
           if (tempDiv) tempDiv.remove();
         }
+      }
+    }
+
+    function sanitizeHtml(dirty) {
+      if (!dirty) return '';
+      try {
+        const doc = new DOMParser().parseFromString(String(dirty), 'text/html');
+        doc.querySelectorAll('script, iframe, object, embed, meta, base, form, link, style, foreignobject, template').forEach(el => el.remove());
+        doc.body.querySelectorAll('*').forEach(el => {
+          Array.from(el.attributes).forEach(attr => {
+            const name = attr.name.toLowerCase();
+            const val = attr.value.replace(/[\s\x00-\x1f]+/g, '').toLowerCase();
+            if (name.startsWith('on') || name === 'srcdoc') {
+              el.removeAttribute(attr.name);
+            } else if (['href', 'src', 'xlink:href', 'action', 'formaction'].includes(name)) {
+              if (val.startsWith('javascript:') || val.startsWith('vbscript:') || val.startsWith('data:text/html') || val.startsWith('data:image/svg+xml') || val.startsWith('data:application/xhtml+xml') || val.startsWith('data:text/xml')) {
+                el.setAttribute(attr.name, '#');
+              }
+            }
+          });
+        });
+        return doc.body.innerHTML;
+      } catch (_) {
+        return String(dirty).replace(/</g, '&lt;').replace(/>/g, '&gt;');
       }
     }
 
@@ -1925,7 +2334,7 @@ Time:       ${p.time}
         TARGET_FILE = file.name;
         switchTab('report');
         const contentEl = document.getElementById('content');
-        contentEl.innerHTML = marked.parse(mdText);
+        contentEl.innerHTML = sanitizeHtml(marked.parse(mdText));
         hideError();
         await renderMermaidInElement(contentEl);
         generateTOC();
@@ -1947,7 +2356,7 @@ Time:       ${p.time}
         const mdText = await resp.text();
 
         const contentEl = document.getElementById('content');
-        contentEl.innerHTML = marked.parse(mdText);
+        contentEl.innerHTML = sanitizeHtml(marked.parse(mdText));
         hideError();
 
         // Рендеринг всех mermaid блоков
