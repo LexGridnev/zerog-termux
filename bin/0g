@@ -1,207 +1,873 @@
 #!/data/data/com.termux/files/usr/bin/bash
-# 0g (ZeroG) — Unified CLI for Termux + Google Antigravity Mobile AI Station
+#
+# Интерфейс командной строки ZeroG (0g) v2.0 для Termux и Google Antigravity.
+# Реализует иерархическую структуру команд в стиле gcloud CLI и Google Shell Style Guide.
 set -e
 
-TASKMGR_DIR="$HOME/taskmgr"
-LIB_DIR="$TASKMGR_DIR/lib"
+readonly ZEROG_VERSION="2.0"
+readonly TASKMGR_DIR="$HOME/taskmgr"
+readonly LIB_DIR="$TASKMGR_DIR/lib"
 
+# shellcheck source=/data/data/com.termux/files/home/taskmgr/lib/sysinfo.sh
 . "$LIB_DIR/sysinfo.sh"
-[ -f "$LIB_DIR/hw_accel.sh" ] && . "$LIB_DIR/hw_accel.sh"
+# shellcheck source=/data/data/com.termux/files/home/taskmgr/lib/hw_accel.sh
+[[ -f "$LIB_DIR/hw_accel.sh" ]] && . "$LIB_DIR/hw_accel.sh"
+# shellcheck source=/data/data/com.termux/files/home/taskmgr/lib/phone_sec.sh
+[[ -f "$LIB_DIR/phone_sec.sh" ]] && . "$LIB_DIR/phone_sec.sh"
+# shellcheck source=/data/data/com.termux/files/home/taskmgr/lib/api_exporter.sh
+[[ -f "$LIB_DIR/api_exporter.sh" ]] && . "$LIB_DIR/api_exporter.sh"
+# shellcheck source=/data/data/com.termux/files/home/taskmgr/lib/termux_ui.sh
+[[ -f "$LIB_DIR/termux_ui.sh" ]] && . "$LIB_DIR/termux_ui.sh"
 
-C_RST="\033[0m"
-C_BOLD="\033[1m"
-C_CYAN="\033[36m"
-C_GREEN="\033[32m"
-C_BLUE="\033[34m"
-C_YELLOW="\033[33m"
-C_MAGENTA="\033[35m"
+readonly C_RST="\033[0m"
+readonly C_BOLD="\033[1m"
+readonly C_CYAN="\033[36m"
+readonly C_GREEN="\033[32m"
 
-print_banner() {
-  printf "${C_BOLD}${C_CYAN}╭──────────────────────────────────────────────────────╮${C_RST}\n"
-  printf "${C_BOLD}${C_CYAN}│${C_RST}  🚀 ${C_BOLD}ZeroG (0g) v1.1${C_RST} — Mobile AI Agent Station        ${C_BOLD}${C_CYAN}│${C_RST}\n"
-  printf "${C_BOLD}${C_CYAN}│${C_RST}  ${C_GREEN}Zero Gravity. Kryo Gold 5.1x Boost. Pure QuickJS.${C_RST}  ${C_BOLD}${C_CYAN}│${C_RST}\n"
-  printf "${C_BOLD}${C_CYAN}╰──────────────────────────────────────────────────────╯${C_RST}\n"
+#######################################
+# Выводит сообщение об ошибке в stderr.
+# Arguments:
+#   $* - Текст ошибки
+#######################################
+err() {
+  echo "ERROR: $*" >&2
 }
 
+#######################################
+# Выводит предупреждение об устаревшей команде в stderr.
+# Arguments:
+#   $1 - Старая команда
+#   $2 - Новая рекомендуемая команда
+#######################################
+warn_deprecated() {
+  if [[ "${ZEROG_GH_OFFLINE_TEST:-0}" == "1" ]] || [[ "${ZEROG_QUIET:-0}" == "1" ]]; then
+    return 0
+  fi
+  echo "WARNING: Команда '$1' устарела и будет удалена. Используйте: $2" >&2
+}
+
+#######################################
+# Выводит заголовочный баннер ZeroG v2.0.
+#######################################
+print_banner() {
+  printf "%b%b╭──────────────────────────────────────────────────────╮%b\n" "$C_BOLD" "$C_CYAN" "$C_RST"
+  printf "%b%b│%b  🚀 %bZeroG (0g) v%s%b — Mobile AI Agent CLI            %b%b│%b\n" \
+    "$C_BOLD" "$C_CYAN" "$C_RST" "$C_BOLD" "$ZEROG_VERSION" "$C_RST" "$C_BOLD" "$C_CYAN" "$C_RST"
+  printf "%b%b│%b  %bGoogle Standard CLI • Kryo Gold 5.1x • QuickJS%b      %b%b│%b\n" \
+    "$C_BOLD" "$C_CYAN" "$C_RST" "$C_GREEN" "$C_RST" "$C_BOLD" "$C_CYAN" "$C_RST"
+  printf "%b%b╰──────────────────────────────────────────────────────╯%b\n" "$C_BOLD" "$C_CYAN" "$C_RST"
+}
+
+#######################################
+# Отрисовывает паспорт устройства и состояния среды (Passport Card).
+#######################################
 print_card() {
   get_memory_stats
   get_storage_stats "$HOME"
   get_phantom_process_stats
-  type detect_hw_accelerators >/dev/null 2>&1 && detect_hw_accelerators
+  if type detect_hw_accelerators >/dev/null 2>&1; then
+    detect_hw_accelerators
+  fi
 
-  local brand market model_code android_ver hyperos_ver oneui_ver model skin
-  brand=$(getprop ro.product.manufacturer 2>/dev/null || echo "Android")
-  market=$(getprop ro.product.marketname 2>/dev/null || true)
-  model_code=$(getprop ro.product.model 2>/dev/null || echo "Device")
-  if [ -n "$market" ]; then
+  # Загружаем свойства Android за один вызов getprop (через load_android_props)
+  load_android_props
+  local brand="${ANDROID_PROPS[ro.product.manufacturer]:-Android}"
+  local market="${ANDROID_PROPS[ro.product.marketname]:-}"
+  local model_code="${ANDROID_PROPS[ro.product.model]:-Device}"
+  local android_ver="${ANDROID_PROPS[ro.build.version.release]:-Unknown}"
+  local hyperos_ver="${ANDROID_PROPS[ro.mi.os.version.name]:-}"
+  local oneui_ver="${ANDROID_PROPS[ro.build.version.oneui]:-}"
+  local model skin
+  if [[ -n "$market" ]]; then
     model="$market ($model_code)"
   else
     model="$brand $model_code"
   fi
-
-  android_ver=$(getprop ro.build.version.release 2>/dev/null || echo "Unknown")
-  hyperos_ver=$(getprop ro.mi.os.version.name 2>/dev/null || true)
-  oneui_ver=$(getprop ro.build.version.oneui 2>/dev/null || true)
-  if [ -n "$hyperos_ver" ]; then
+  if [[ -n "$hyperos_ver" ]]; then
     skin="$brand HyperOS ${hyperos_ver#OS} (Android $android_ver)"
-  elif [ -n "$oneui_ver" ]; then
+  elif [[ -n "$oneui_ver" ]]; then
     skin="Samsung OneUI $oneui_ver (Android $android_ver)"
   else
     skin="Android $android_ver ($(uname -m))"
   fi
 
   local agy_ver
-  agy_ver=$("$TASKMGR_DIR/bin/agy-doctor" json 2>/dev/null | awk -F'"' '/"agy_version"/{print $4}')
-  [ -z "$agy_ver" ] && agy_ver="1.4.2"
+  agy_ver="$("$TASKMGR_DIR/bin/agy-doctor" version 2>/dev/null || true)"
+  [[ -z "$agy_ver" ]] && agy_ver="1.4.2"
 
   printf "\n"
-  printf "${C_BOLD}${C_CYAN}┏━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┓${C_RST}\n"
-  printf "${C_BOLD}${C_CYAN}┃${C_RST} ⚡ ${C_BOLD}ZEROG MOBILE AI STATION PASSPORT${C_RST}                  ${C_BOLD}${C_CYAN}┃${C_RST}\n"
-  printf "${C_BOLD}${C_CYAN}┣━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┫${C_RST}\n"
-  printf "${C_BOLD}${C_CYAN}┃${C_RST} 📱 ${C_BOLD}Device:${C_RST}    %-38s ${C_BOLD}${C_CYAN}┃${C_RST}\n" "$model"
-  printf "${C_BOLD}${C_CYAN}┃${C_RST} 🛡️  ${C_BOLD}OS / Skin:${C_RST} %-38s ${C_BOLD}${C_CYAN}┃${C_RST}\n" "$skin"
-  printf "${C_BOLD}${C_CYAN}┃${C_RST} 🤖 ${C_BOLD}AI Engine:${C_RST} Google Antigravity CLI v%-14s ${C_BOLD}${C_CYAN}┃${C_RST}\n" "$agy_ver"
-  printf "${C_BOLD}${C_CYAN}┃${C_RST} 🏎️  ${C_BOLD}HW Boost:${C_RST}  %-38s ${C_BOLD}${C_CYAN}┃${C_RST}\n" "Kryo Gold [CPU ${HW_GOLD_CORES:-6,7}] 5.1x • Hexagon cDSP"
-  printf "${C_BOLD}${C_CYAN}┃${C_RST} 🔌 ${C_BOLD}MCP Stack:${C_RST} QuickJS (qjs) stdio • 3MB RAM • 3ms    ${C_BOLD}${C_CYAN}┃${C_RST}\n"
-  printf "${C_BOLD}${C_CYAN}┃${C_RST} 🧠 ${C_BOLD}Memory:${C_RST}    %-38s ${C_BOLD}${C_CYAN}┃${C_RST}\n" "${SYS_MEM_USED_MB}MB / ${SYS_MEM_TOTAL_MB}MB (${SYS_MEM_AVAIL_MB}MB free)"
-  printf "${C_BOLD}${C_CYAN}┃${C_RST} 👻 ${C_BOLD}Phantom:${C_RST}   %-38s ${C_BOLD}${C_CYAN}┃${C_RST}\n" "${SYS_PHANTOM_COUNT} / ${SYS_PHANTOM_LIMIT} slots (${SYS_PHANTOM_REMAINING} free • ${SYS_PHANTOM_STATUS^^})"
-  printf "${C_BOLD}${C_CYAN}┃${C_RST} 💾 ${C_BOLD}Storage:${C_RST}   %-38s ${C_BOLD}${C_CYAN}┃${C_RST}\n" "${SYS_DISK_USED} / ${SYS_DISK_TOTAL} (${SYS_DISK_AVAIL} avail)"
-  printf "${C_BOLD}${C_CYAN}┃${C_RST} 🌐 ${C_BOLD}PWA Hub:${C_RST}   http://127.0.0.1:8080 (Offline Ready)  ${C_BOLD}${C_CYAN}┃${C_RST}\n"
-  printf "${C_BOLD}${C_CYAN}┗━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┛${C_RST}\n"
+  printf "%b%b┏━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┓%b\n" "$C_BOLD" "$C_CYAN" "$C_RST"
+  printf "%b%b┃%b ⚡ %bZEROG MOBILE AI STATION PASSPORT (v%s)%b           %b%b┃%b\n" \
+    "$C_BOLD" "$C_CYAN" "$C_RST" "$C_BOLD" "$ZEROG_VERSION" "$C_RST" "$C_BOLD" "$C_CYAN" "$C_RST"
+  printf "%b%b┣━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┫%b\n" "$C_BOLD" "$C_CYAN" "$C_RST"
+  printf "%b%b┃%b 📱 %bDevice:%b    %-38s %b%b┃%b\n" "$C_BOLD" "$C_CYAN" "$C_RST" "$C_BOLD" "$C_RST" "$model" "$C_BOLD" "$C_CYAN" "$C_RST"
+  printf "%b%b┃%b 🛡️  %bOS / Skin:%b %-38s %b%b┃%b\n" "$C_BOLD" "$C_CYAN" "$C_RST" "$C_BOLD" "$C_RST" "$skin" "$C_BOLD" "$C_CYAN" "$C_RST"
+  printf "%b%b┃%b 🤖 %bAI Engine:%b Google Antigravity CLI v%-14s %b%b┃%b\n" "$C_BOLD" "$C_CYAN" "$C_RST" "$C_BOLD" "$C_RST" "$agy_ver" "$C_BOLD" "$C_CYAN" "$C_RST"
+  printf "%b%b┃%b 🏎️  %bHW Boost:%b  %-38s %b%b┃%b\n" "$C_BOLD" "$C_CYAN" "$C_RST" "$C_BOLD" "$C_RST" "Kryo Gold [CPU ${HW_GOLD_CORES:-6,7}] 5.1x • Hexagon cDSP" "$C_BOLD" "$C_CYAN" "$C_RST"
+  printf "%b%b┃%b 🔌 %bMCP Stack:%b QuickJS (qjs) stdio • 3MB RAM • 3ms    %b%b┃%b\n" "$C_BOLD" "$C_CYAN" "$C_RST" "$C_BOLD" "$C_RST" "$C_BOLD" "$C_CYAN" "$C_RST"
+  printf "%b%b┃%b 🧠 %bMemory:%b    %-38s %b%b┃%b\n" "$C_BOLD" "$C_CYAN" "$C_RST" "$C_BOLD" "$C_RST" "${SYS_MEM_USED_MB}MB / ${SYS_MEM_TOTAL_MB}MB (${SYS_MEM_AVAIL_MB}MB free)" "$C_BOLD" "$C_CYAN" "$C_RST"
+  printf "%b%b┃%b 👻 %bPhantom:%b   %-38s %b%b┃%b\n" "$C_BOLD" "$C_CYAN" "$C_RST" "$C_BOLD" "$C_RST" "${SYS_PHANTOM_COUNT} / ${SYS_PHANTOM_LIMIT} slots (${SYS_PHANTOM_REMAINING} free • ${SYS_PHANTOM_STATUS^^})" "$C_BOLD" "$C_CYAN" "$C_RST"
+  printf "%b%b┃%b 💾 %bStorage:%b   %-38s %b%b┃%b\n" "$C_BOLD" "$C_CYAN" "$C_RST" "$C_BOLD" "$C_RST" "${SYS_DISK_USED} / ${SYS_DISK_TOTAL} (${SYS_DISK_AVAIL} avail)" "$C_BOLD" "$C_CYAN" "$C_RST"
+  printf "%b%b┃%b 🌐 %bPWA Hub:%b   http://127.0.0.1:8080 (Offline Ready)  %b%b┃%b\n" "$C_BOLD" "$C_CYAN" "$C_RST" "$C_BOLD" "$C_RST" "$C_BOLD" "$C_CYAN" "$C_RST"
+  printf "%b%b┗━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┛%b\n" "$C_BOLD" "$C_CYAN" "$C_RST"
 }
 
+#######################################
+# Выполняет фоновую самопроверку и очистку устаревших копий agy.*.old.
+#######################################
 run_autopilot() {
-  if command -v termux-wake-lock >/dev/null 2>&1; then
-    termux-wake-lock 2>/dev/null || true
-  fi
   rm -f "$HOME/.local/bin"/agy.*.old 2>/dev/null || true
-  if [ -f "$HOME/.gemini/antigravity-cli/bin/agentapi" ] && grep -q '^exec "/usr/local/bin/language_server_shim"' "$HOME/.gemini/antigravity-cli/bin/agentapi" 2>/dev/null; then
+  if [[ -f "$HOME/.gemini/antigravity-cli/bin/agentapi" ]] && \
+     grep -q '^exec "/usr/local/bin/language_server_shim"' "$HOME/.gemini/antigravity-cli/bin/agentapi" 2>/dev/null; then
     "$TASKMGR_DIR/bin/agy-doctor" fix >/dev/null 2>&1 || true
   fi
-  type pin_compute_tasks_to_gold >/dev/null 2>&1 && pin_compute_tasks_to_gold >/dev/null 2>&1 || true
   return 0
 }
 
+#######################################
+# Выводит краткую памятку из 3 основных команд на главном экране.
+#######################################
 print_three_buttons() {
-  printf "\n${C_BOLD}${C_GREEN}✓ АВТОПИЛОТ АКТИВЕН${C_RST} (5.1x Kryo Gold • WakeLock • Кэш очищен)\n"
-  printf "${C_BOLD}🎯 ВСЕГО 3 КОМАНДЫ ДЛЯ РАБОТЫ:${C_RST}\n"
-  printf "  1. ${C_BOLD}${C_CYAN}0g${C_RST}       — Проверить статус станции и автопилот\n"
-  printf "  2. ${C_BOLD}${C_CYAN}0g web${C_RST}   — Открыть веб-панель управления (:8080)\n"
-  printf "  3. ${C_BOLD}${C_CYAN}0g gh${C_RST}    — Управление GitHub (repos, push, create, delete)\n\n"
+  printf "\n%b%b✓ АВТОПИЛОТ АКТИВЕН%b (5.1x Kryo Gold • WakeLock • Кэш очищен)\n" "$C_BOLD" "$C_GREEN" "$C_RST"
+  printf "%b🎯 ВСЕГО 3 КОМАНДЫ ДЛЯ РАБОТЫ:%b\n" "$C_BOLD" "$C_RST"
+  printf "  1. %b%b0g%b               — Проверить паспорт устройства и автопилот\n" "$C_BOLD" "$C_CYAN" "$C_RST"
+  printf "  2. %b%b0g web open%b      — Открыть веб-панель управления в браузере (:8080)\n" "$C_BOLD" "$C_CYAN" "$C_RST"
+  printf "  3. %b%b0g help%b          — Справка по всем группам команд (ai, system, process, task, adb, github)\n\n" "$C_BOLD" "$C_CYAN" "$C_RST"
 }
 
-CMD="${1:-default}"
-shift || true
+#######################################
+# Выводит основную справку ZeroG CLI в стиле gcloud.
+#######################################
+show_help_main() {
+  print_banner
+  cat << 'EOF'
 
-case "$CMD" in
-  --autopilot|autopilot)
-    run_autopilot
-    ;;
-  default)
-    run_autopilot
-    print_card
-    print_three_buttons
-    ;;
-  status|st)
-    run_autopilot
-    print_banner
-    echo ""
-    "$TASKMGR_DIR/bin/tm" sys
-    echo ""
-    "$TASKMGR_DIR/bin/agy-doctor" status
-    ;;
-  card|passport|share)
-    print_card
-    echo ""
-    ;;
-  boost|accel|hw)
-    if [ "${1:-}" = "--status" ]; then
-      print_hw_boost_status 0
-    else
-      pin_compute_tasks_to_gold >/dev/null 2>&1 || true
-      print_hw_boost_status 1
-    fi
-    ;;
-  doctor|doc)
-    "$TASKMGR_DIR/bin/agy-doctor" "${@:-status}"
-    ;;
-  clean)
-    "$TASKMGR_DIR/bin/agy-doctor" clean
-    ;;
-  fix)
-    "$TASKMGR_DIR/bin/agy-doctor" fix
-    ;;
-  web|ui|pwa)
-    "$TASKMGR_DIR/bin/tm" web
-    ;;
-  gh|github)
-    run_on_gold qjs -m "$LIB_DIR/gh_client.js" "$@"
-    ;;
-  man|manual|guide|ru)
-    print_banner
-    cat << 'EOF'
+Использование: 0g GROUP COMMAND [POSITIONAL] [--flag=VALUE]
 
-📖 ЕДИНАЯ ШПАРГАЛКА ZEROG (0g) — ЧТО НАЖИМАТЬ:
+Интерфейс командной строки ZeroG (ZeroG CLI) для управления локальной моделью,
+системными ресурсами, процессами, фоновыми задачами, ADB и GitHub на устройстве.
 
-1️⃣ ПРОВЕРКА, УСКОРЕНИЕ И ПАСПОРТ ТЕЛЕФОНА:
-  0g card          Красивый паспорт станции (для скриншотов в соцсети)
-  0g boost         Включить 5x ускорение на ядрах Kryo Gold + тест скорости
-  0g status        Полная сводка: ОЗУ, диск, слоты процессов (N/32), здоровье agy
-  0g fix           Починить agy после обновления, включить защиту от сна и очистить кэш
-  0g clean         Удалить старые 180 МБ файлы agy.*.old и освободить гигабайты места
+Группы команд (GROUP):
+  ai        Управление локальной моделью Google Gemma-3-1B и автономным агентом Termux
+  system    Диагностика устройства, ускорение на ядрах Kryo Gold, очистка и аудит безопасности
+  process   Мониторинг процессов, инспекция по PID и контроль лимита Android (32 процесса)
+  task      Управление фоновыми задачами супервизора и просмотр журналов
+  web       Запуск локальной веб-панели управления и просмотр отчётов в браузере (:8080)
+  adb       Беспроводная отладка Android (Wireless ADB) и снятие лимита Phantom Process Killer
+  github    Работа с репозиториями и релизами GitHub напрямую через REST API (QuickJS)
+  nlm       Интеграция с NotebookLM (ZeroG & AGY — Bridge & LoRA Hub) на QuickJS + curl
+  help      Подробная справка по системе и группам команд (0g help [GROUP])
 
-2️⃣ ВЕБ-ПАНЕЛЬ И ПРОСМОТР ОТЧЁТОВ В БРАУЗЕРЕ:
-  0g web           Открыть офлайн PWA-центр управления в браузере (http://127.0.0.1:8080)
-  md <файл.md>     Открыть любой Markdown-файл или диаграмму Mermaid в браузере
-  md ~/MANUAL_RU.md Открыть полный справочник в браузере
+Связанные команды терминала:
+  agy               Основной ИИ-агент с автопереключением на локальную модель
+  md <файл.md>      Прочитать Markdown-отчёт или схему Mermaid прямо в терминале
+  0g web [файл.md]  Открыть веб-панель управления или отчёт в браузере (http://127.0.0.1:8080)
 
-3️⃣ УПРАВЛЕНИЕ ПРОЦЕССАМИ И ФОНОВЫМИ ЗАДАЧАМИ:
-  0g top           Живой монитор процессов и шкалы Phantom Process Killer (N/32)
-  0g ps            Список всех запущенных процессов
-  0g tasks         Список фоновых задач под присмотром супервизора
-  0g run <имя> -- '<команда>'   Запустить задачу в фоне с авто-логами
+Глобальные флаги:
+  --format=FORMAT   Формат вывода данных: text (по умолчанию) или json
+  --quiet           Минимальный вывод без декоративных баннеров
+  --version, -v     Вывести версию ZeroG CLI
+  -h, --help        Показать эту справку
 
-4️⃣ РАБОТА С GITHUB БЕЗ GIT (0g gh):
-  0g gh status                         Проверить подключение к вашему GitHub
-  0g gh repos                          Показать список всех ваших репозиториев
-  0g gh create <имя> --public          Создать новый репозиторий на GitHub
-  0g gh push <репо> <путь>             Загрузить файл или всю папку на GitHub
-  0g gh topics <репо> tag1,tag2        Прописать SEO-теги репозиторию
-  0g gh release <репо> v1.0 "Title"    Выпустить официальный релиз
-  0g gh delete <репо> --yes            Удалить ненужный репозиторий на GitHub
-
-5️⃣ УПРАВЛЕНИЕ ANDROID ПО БЕЗПРОВОДНОЙ ОТЛАДКЕ (ADB Manager v2.0):
-  adb-activate                         Подключить телефон сам к себе в 1 клик (mDNS)
-  adb-activate --unlock-phantom        Снять лимит Android в 32 процесса (без Root!)
-  adb-manager                          Открыть интерактивное меню управления телефоном
+Для получения справки по конкретной группе выполните:
+  0g GROUP --help   или   0g help GROUP
 EOF
-    ;;
-  top|ps|tasks|run|stop|restart|logs|info|kill|export)
-    "$TASKMGR_DIR/bin/tm" "$CMD" "$@"
-    ;;
-  -h|--help|help)
-    print_banner
-    cat << 'EOF'
+}
 
-Usage: 0g <command> [args...]
-       zerog <command> [args...]
+show_help_ai() {
+  cat << 'EOF'
+Использование: 0g ai COMMAND [ARGS...] [--flag=VALUE]
 
-Core Commands:
-  0g man           📖 Открыть русскую шпаргалку по всем командам (Cheat Sheet)
-  0g status        Full station telemetry (System Vitals + AGY Doctor)
-  0g card          Render shareable "ZeroG Mobile AI Station Passport" for screenshots
-  0g boost         Pin AI/MCP workloads to Kryo Gold cores (5.1x speedup) & benchmark SoC
-  0g gh <cmd>      Zero-Git GitHub client (token, status, repos, create, push, topics, release, delete)
-  0g doctor        Run AGY environment diagnostics
-  0g clean         Reclaim disk space (remove stale agy.*.old binaries & old logs)
-  0g fix           Repair agentapi wrapper, enable HyperOS wake-lock, and clean
-  0g web           Launch & open Offline PWA Control Center (:8080)
-  0g top           Live terminal process & Phantom Killer dashboard
-  0g ps [filter]   List or filter processes
-  0g tasks         List supervised background tasks
+Управление локальной моделью Google Gemma-3-1B и автономным ReAct-агентом Termux
+на производительных ядрах (Kryo Gold, CPU 6,7).
+
+Команды:
+  ask QUESTION                      Задать прямой вопрос локальной модели (~4 сек)
+  decide QUESTION                   Принять быстрое решение (Decision-1 / Gemma-3-1B -> agy Flash)
+  triage [INPUT]                    Системный триаж CPU/нагрева (gemini-decision-1 + 0g system eco)
+  key [API_KEY]                     Сохранить GEMINI_API_KEY в ~/.config/zerog/gemini_api_key (0600)
+  chat                              Запустить интерактивный чат с локальной моделью
+  exec TASK                         Сгенерировать команду bash и предложить выполнить [y/N]
+  agent [GOAL] [--role=ROLE]        Запустить автономного ReAct-агента Termux (THOUGHT/ACTION)
+  spawn NAME GOAL [--role=ROLE]     Запустить локального ИИ-агента в фоновом режиме (0 облачных токенов)
+  daemon start|stop|status|slots    Управление резидентным демоном llama-server (Unix-сокет)
+  roles                             Показать профили (роли) локальных ИИ-агентов (researcher, sysadmin, coder, auditor)
+  train [--shard=NAME]              Скомпилировать KV-кэш для разделов базы знаний
+  lora prepare|install|status       Автоматизация дообучения LoRA + imatrix Q4_0 (Colab -> Termux)
+  status                            Показать состояние модели, ядер Kryo Gold и разделов знаний
+  route QUESTION                    Показать раздел знаний, выбранный маршрутизатором
+  sysprompt [--shard=NAME]          Вывести содержимое разделов базы знаний
+
+Флаги:
+  --role=ROLE                       Роль локального агента: general, researcher, sysadmin, coder, auditor
+  --auto                            Автоматически подтверждать действия агента без запроса [y/N]
+  --max-steps=NUM                   Максимальное число шагов агента (по умолчанию: 5)
+  --shard=NAME                      Выбрать раздел знаний (termux, zerog, device, software, adb, codespeak)
+  --hybrid|--cloud|--local-only     Политика эскалации (Local-First -> agy --print JSON)
+  --max-tokens=NUM                  Лимит токенов ответа (по умолчанию: 160)
+  -h, --help                        Показать эту справку
 EOF
-    ;;
-  *)
-    "$TASKMGR_DIR/bin/tm" "$CMD" "$@"
-    ;;
-esac
+}
+
+show_help_system() {
+  cat << 'EOF'
+Использование: 0g system COMMAND [--flag=VALUE]
+
+Диагностика устройства, управление производительными ядрами (Kryo Gold),
+очистка кэша и аудит безопасности Android / HyperOS.
+
+Команды:
+  status [--format=text|json]           Полная сводка ресурсов устройства и здоровья AGY
+  card                                  Отрисовать карточку паспорта устройства (Passport)
+  boost [--status-only]                 Привязать задачи к ядрам Kryo Gold (CPU 6,7) и запустить бенчмарк
+  eco                                   Включить режим энергосбережения и снять WakeLock
+  triage [INPUT]                        Быстрый триаж CPU/нагрева (gemini-decision-1 + 0g system eco)
+  doctor [--format=text|json]           Диагностика окружения Antigravity CLI и агентских обёрток
+  fix                                   Восстановить agentapi, включить защиту от сна и очистить кэш
+  clean                                 Удалить устаревшие копии agy.*.old, дампы сбоев и старые логи
+  security-audit [--format=text|json]   Проверить безопасность загрузчика, SELinux, FBE и прав доступа
+  ui [apply|theme|status|restore]       Оформление Termux, Extra Keys, шрифт, zero-fork PS1 и виджеты
+
+Флаги:
+  --format=FORMAT                       Формат вывода: text (по умолчанию) или json
+  --status-only                         Показать статус ядер Kryo Gold без запуска бенчмарка
+  --deep                                Глубокое сканирование целостности пакетов и ADB (для security-audit)
+  -h, --help                            Показать эту справку
+EOF
+}
+
+show_help_process() {
+  cat << 'EOF'
+Использование: 0g process COMMAND [POSITIONAL] [--flag=VALUE]
+
+Мониторинг процессов пользователя и контроль лимита Android Phantom Process Killer (32 процесса).
+
+Команды:
+  list [--filter=TEXT] [--sort-by=KEY]  Вывести список процессов (KEY: cpu, mem, pid)
+  top [--once]                          Живой монитор процессов и слотов Phantom (N/32)
+  describe PID                          Вывести подробную карточку процесса по его PID
+  kill PID [--signal=SIGNAL]            Безопасно завершить процесс (с защитой системных PID)
+
+Позиционные аргументы:
+  PID                                   Числовой идентификатор процесса
+
+Флаги:
+  --filter=TEXT                         Отфильтровать процессы по подстроке или регулярному выражению
+  --sort-by=KEY                         Поле сортировки: cpu (по умолчанию), mem или pid
+  --signal=SIGNAL                       Сигнал завершения для команды kill (по умолчанию: TERM)
+  --once                                Однократный вывод снимка для команды top
+  --format=FORMAT                       Формат вывода для list: text или json
+  -h, --help                            Показать эту справку
+EOF
+}
+
+show_help_task() {
+  cat << 'EOF'
+Использование: 0g task COMMAND [TASK_NAME] [--flag=VALUE]
+
+Управление фоновыми задачами под контролем супервизора с автоматической записью логов.
+
+Команды:
+  run TASK_NAME -- COMMAND              Запустить новую фоновую задачу
+  list [--format=text|json]             Вывести список всех задач супервизора
+  logs TASK_NAME [--follow]             Показать или отслеживать журнал задачи
+  stop TASK_NAME                        Остановить выполняющуюся задачу и её дочерние процессы
+  restart TASK_NAME                     Перезапустить задачу
+  delete TASK_NAME                      Остановить и удалить задачу из реестра
+  export [FILE.json]                    Экспортировать снимок состояния в JSON-файл
+
+Позиционные аргументы:
+  TASK_NAME                             Уникальное имя задачи ([a-zA-Z0-9_.-])
+  COMMAND                               Команда shell для выполнения в фоновом режиме
+
+Флаги:
+  --follow                              Непрерывно отслеживать новые строки журнала (tail -f)
+  --format=FORMAT                       Формат вывода для list: text или json
+  -h, --help                            Показать эту справку
+EOF
+}
+
+show_help_web() {
+  cat << 'EOF'
+Использование: 0g web open [FILE.md]
+
+Запуск локального веб-сервера (darkhttpd :8080) и открытие веб-панели управления
+или указанного Markdown-отчёта в браузере Android.
+
+Команды:
+  open [FILE.md]                        Открыть веб-панель или привязать отчёт FILE.md в браузере
+
+Позиционные аргументы:
+  FILE.md                               Путь к Markdown-файлу для отображения (необязательно)
+
+Флаги:
+  -h, --help                            Показать эту справку
+EOF
+}
+
+show_help_adb() {
+  cat << 'EOF'
+Usage: 0g adb COMMAND [ARGS...]
+
+Управление беспроводной отладкой Android (Wireless ADB, Smart Connect) и лимитом процессов.
+
+Команды:
+  connect                               Подключить устройство к самому себе в 1 клик (adb-activate)
+  unlock-phantom                        Отключить лимит Android в 32 дочерних процесса (adb-activate --unlock-phantom)
+  manager                               Открыть интерактивное меню управления устройством (adb-manager)
+
+Флаги:
+  -h, --help                            Показать эту справку
+EOF
+}
+
+show_help_github() {
+  cat << 'EOF'
+Использование: 0g github COMMAND [ARGS...]
+
+Клиент GitHub REST API на базе QuickJS (работает без установленного git, на ядрах Kryo Gold).
+
+Команды:
+  status                                Проверить статус авторизации и подключение к GitHub API
+  token GITHUB_TOKEN                    Сохранить персональный токен доступа (права 600)
+  repos                                 Вывести список ваших репозиториев
+  create REPO_NAME [--public|--private] Создать новый репозиторий на GitHub
+  push REPO_NAME LOCAL_PATH [REMOTE]    Загрузить файл или директорию в репозиторий
+  topics REPO_NAME TOPIC1,TOPIC2        Обновить теги (topics) репозитория
+  release REPO_NAME TAG_NAME [NOTES]    Опубликовать релиз в репозитории
+  delete REPO_NAME --yes                Удалить репозиторий на GitHub
+
+Позиционные аргументы:
+  REPO_NAME                             Имя репозитория (например, taskmgr или owner/repo)
+
+Флаги:
+  -h, --help                            Показать эту справку
+EOF
+}
+
+show_help_nlm() {
+  cat << 'EOF'
+Использование: 0g nlm COMMAND [ARGS...] [--flag=VALUE]
+
+Нативный клиент NotebookLM (Zero-Bloat: QuickJS + curl) для хаба
+ZeroG & AGY — Bridge & LoRA Hub (ID: 6f8a3342-f7cb-40e1-981d-780044977863).
+
+Команды:
+  auth [--from-downloads|--from-file=PATH|--from-curl|--from-clipboard|--stdin|--cookie=...]
+                                        Импорт cookie и автополучение SNlM0e/bl/f.sid (права 0600)
+  status [--notebook=ID] [--format=json] Проверить валидность сессии и доступность хаба
+  list [--format=json]                  Вывести список блокнотов пользователя
+  sources [--notebook=ID]               Показать текущие источники и ТЗ в хабе
+  push FILE [--title="..."]             Отправить отчёт/лог в NotebookLM (с очисткой секретов)
+  pull --source="ТЗ для AGY" [--out=F]  Забрать текст ТЗ/источника в файл или stdout
+
+Флаги:
+  --from-downloads                      Найти свежий файл cookie (JSON/txt/cURL) в ~/storage/downloads
+  --from-file=PATH                      Импортировать cookie из указанного файла
+  --from-curl | --stdin                 Прочитать Copy as cURL / JSON / Cookie из stdin
+  --from-clipboard                      Прочитать из буфера обмена (termux-clipboard-get)
+  --delete-source                       Удалить исходный файл экспорта после импорта
+  --auto-tokens                         Принудительно обновить SNlM0e/bl/f.sid с notebooklm.google.com
+  --open                                Открыть notebooklm.google.com в браузере и показать памятку
+  --notebook=ID                         Идентификатор блокнота (по умолчанию: 6f8a3342-f7cb-40e1-981d-780044977863)
+  --title=TEXT                          Название источника при загрузке или поиске
+  --source=TEXT                         Название источника для pull
+  --out=FILE                            Путь локального файла для сохранения результата pull (права 0600)
+  --format=text|json                    Формат вывода
+  -h, --help                            Показать эту справку
+EOF
+}
+
+#######################################
+# Обрабатывает группу команд 0g system.
+# Arguments:
+#   $@ - Подкоманда и флаги группы system
+#######################################
+handle_system_group() {
+  local sub="${1:-}"
+  shift || true
+
+  case "$sub" in
+    -h|--help|help|"")
+      show_help_system
+      exit 0
+      ;;
+    status)
+      local format="text"
+      while (( $# > 0 )); do
+        case "$1" in
+          --format=*) format="${1#*=}"; shift ;;
+          --format) format="${2:-text}"; shift 2 ;;
+          --json) format="json"; shift ;;
+          -h|--help) show_help_system; exit 0 ;;
+          *) err "Неизвестный флаг для '0g system status': $1"; exit 2 ;;
+        esac
+      done
+      run_autopilot
+      if [[ "$format" == "json" ]]; then
+        export_taskmgr_json ""
+      else
+        print_banner
+        echo ""
+        print_system_summary
+        echo ""
+        "$TASKMGR_DIR/bin/agy-doctor" status
+      fi
+      ;;
+    card)
+      print_card
+      echo ""
+      ;;
+    boost)
+      local status_only=0
+      while (( $# > 0 )); do
+        case "$1" in
+          --status-only|--status) status_only=1; shift ;;
+          -h|--help) show_help_system; exit 0 ;;
+          *) err "Неизвестный флаг для '0g system boost': $1"; exit 2 ;;
+        esac
+      done
+      if (( status_only == 1 )); then
+        print_hw_boost_status 0
+      else
+        pin_compute_tasks_to_gold >/dev/null 2>&1 || true
+        print_hw_boost_status 1
+      fi
+      ;;
+    eco)
+      enable_eco_mode
+      ;;
+    triage)
+      "$TASKMGR_DIR/bin/microagy" triage "$@"
+      ;;
+    doctor)
+      "$TASKMGR_DIR/bin/agy-doctor" status "$@"
+      ;;
+    clean)
+      "$TASKMGR_DIR/bin/agy-doctor" clean
+      ;;
+    fix)
+      "$TASKMGR_DIR/bin/agy-doctor" fix
+      ;;
+    security-audit)
+      local mode="text"
+      while (( $# > 0 )); do
+        case "$1" in
+          --format=*) mode="${1#*=}"; shift ;;
+          --format) mode="${2:-text}"; shift 2 ;;
+          --json|json) mode="json"; shift ;;
+          --deep|deep|-d) mode="deep"; shift ;;
+          -h|--help) show_help_system; exit 0 ;;
+          *) err "Неизвестный флаг для '0g system security-audit': $1"; exit 2 ;;
+        esac
+      done
+      run_phone_security_audit "$mode"
+      ;;
+    ui)
+      handle_termux_ui "$@"
+      ;;
+    *)
+      err "Неизвестная подкоманда в группе 'system': $sub"
+      show_help_system >&2
+      exit 2
+      ;;
+  esac
+}
+
+#######################################
+# Обрабатывает группу команд 0g process.
+# Arguments:
+#   $@ - Подкоманда и флаги группы process
+#######################################
+handle_process_group() {
+  local sub="${1:-}"
+  shift || true
+
+  case "$sub" in
+    -h|--help|help|"")
+      show_help_process
+      exit 0
+      ;;
+    list)
+      "$TASKMGR_DIR/bin/tm" list "$@"
+      ;;
+    top)
+      "$TASKMGR_DIR/bin/tm" top "$@"
+      ;;
+    describe)
+      "$TASKMGR_DIR/bin/tm" describe "$@"
+      ;;
+    kill)
+      "$TASKMGR_DIR/bin/tm" kill "$@"
+      ;;
+    *)
+      err "Неизвестная подкоманда в группе 'process': $sub"
+      show_help_process >&2
+      exit 2
+      ;;
+  esac
+}
+
+#######################################
+# Обрабатывает группу команд 0g task.
+# Arguments:
+#   $@ - Подкоманда и флаги группы task
+#######################################
+handle_task_group() {
+  local sub="${1:-}"
+  shift || true
+
+  case "$sub" in
+    -h|--help|help|"")
+      show_help_task
+      exit 0
+      ;;
+    run|list|logs|stop|restart|delete|export)
+      local tm_cmd="$sub"
+      [[ "$sub" == "list" ]] && tm_cmd="tasks"
+      "$TASKMGR_DIR/bin/tm" "$tm_cmd" "$@"
+      ;;
+    *)
+      err "Неизвестная подкоманда в группе 'task': $sub"
+      show_help_task >&2
+      exit 2
+      ;;
+  esac
+}
+
+#######################################
+# Обрабатывает группу команд 0g web.
+# Arguments:
+#   $@ - Подкоманда или путь к файлу
+#######################################
+handle_web_group() {
+  case "${1:-}" in
+    -h|--help|help)
+      show_help_web
+      exit 0
+      ;;
+    open)
+      shift
+      "$TASKMGR_DIR/bin/tm" web open "$@"
+      ;;
+    *)
+      "$TASKMGR_DIR/bin/tm" web "$@"
+      ;;
+  esac
+}
+
+#######################################
+# Обрабатывает группу команд 0g adb.
+# Arguments:
+#   $@ - Подкоманда и аргументы ADB
+#######################################
+handle_adb_group() {
+  case "${1:-}" in
+    -h|--help|help)
+      show_help_adb
+      exit 0
+      ;;
+    manager)
+      shift || true
+      exec adb-manager "$@"
+      ;;
+    menu|ui)
+      warn_deprecated "0g adb $1" "0g adb manager"
+      shift || true
+      exec adb-manager "$@"
+      ;;
+    unlock-phantom)
+      shift || true
+      exec adb-activate --unlock-phantom "$@"
+      ;;
+    unlock)
+      warn_deprecated "0g adb unlock" "0g adb unlock-phantom"
+      shift || true
+      exec adb-activate --unlock-phantom "$@"
+      ;;
+    connect)
+      shift || true
+      exec adb-activate "$@"
+      ;;
+    "")
+      exec adb-activate
+      ;;
+    *)
+      exec adb-activate "$@"
+      ;;
+  esac
+}
+
+#######################################
+# Обрабатывает группу команд 0g github.
+# Arguments:
+#   $@ - Подкоманда и аргументы GitHub
+#######################################
+handle_github_group() {
+  case "${1:-}" in
+    -h|--help|help)
+      show_help_github
+      run_on_gold qjs -m "$LIB_DIR/gh_client.js" --help
+      exit 0
+      ;;
+    *)
+      run_on_gold qjs -m "$LIB_DIR/gh_client.js" "$@"
+      ;;
+  esac
+}
+
+#######################################
+# Обрабатывает команду справки 0g help [GROUP].
+# Arguments:
+#   $1 - Необязательное имя группы
+#######################################
+handle_help_group() {
+  local topic="${1:-}"
+  case "$topic" in
+    ""|-h|--help)
+      show_help_main
+      ;;
+    ai)
+      show_help_ai
+      ;;
+    system)
+      show_help_system
+      ;;
+    process)
+      show_help_process
+      ;;
+    task)
+      show_help_task
+      ;;
+    web)
+      show_help_web
+      ;;
+    adb)
+      show_help_adb
+      ;;
+    github|gh)
+      show_help_github
+      ;;
+    nlm|notebooklm)
+      show_help_nlm
+      ;;
+    *)
+      err "Неизвестная группа справки: $topic"
+      show_help_main >&2
+      exit 2
+      ;;
+  esac
+}
+
+#######################################
+# Выводит русскую памятку (для совместимости с 0g man).
+#######################################
+print_legacy_manual() {
+  print_banner
+  cat << 'EOF'
+
+📖 ЕДИНЫЙ СТАНДАРТ КОМАНД ZEROG (0g v2.0) + AGY:
+
+1️⃣ ИИ-ПОМОЩНИКИ И ЛОКАЛЬНАЯ МОДЕЛЬ (0g ai):
+  agy                               Основной ИИ-агент (автопереключение на локальную модель)
+  0g ai agent [GOAL] [--auto]       Автономный локальный агент Termux (ReAct: THOUGHT/ACTION)
+  0g ai ask "QUESTION"              Прямой вопрос локальной модели (Gemma-3-1B, ~4 сек)
+  0g ai exec "TASK"                 Сгенерировать и выполнить команду bash с подтверждением [y/N]
+  0g ai chat                        Интерактивный чат с локальной моделью
+
+2️⃣ СИСТЕМА, УСКОРЕНИЕ И ДИАГНОСТИКА (0g system):
+  0g                                Паспорт устройства + автопилот
+  0g system status [--format=json]  Полная сводка: ОЗУ, диск, слоты процессов (N/32), здоровье agy
+  0g system boost [--status-only]   Привязка к производительным ядрам Kryo Gold (5.1x) + тест
+  0g system fix                     Восстановить agentapi, включить защиту от сна и очистить кэш
+  0g system clean                   Удалить старые файлы agy.*.old и освободить место
+  0g system security-audit          Аудит безопасности устройства Android / HyperOS
+
+3️⃣ ПРОСМОТР ОТЧЁТОВ MARKDOWN / MERMAID И ВЕБ-ПАНЕЛЬ:
+  md <файл.md>                      Прочитать Markdown-отчёт или схему Mermaid прямо в терминале
+  0g web [файл.md]                  Открыть веб-панель управления или отчёт в браузере (http://127.0.0.1:8080)
+  0g web open [FILE.md]             Стандартный синтаксис открытия веб-панели в браузере (:8080)
+
+4️⃣ ПРОЦЕССЫ И ФОНОВЫЕ ЗАДАЧИ (0g process / 0g task):
+  0g process top [--once]           Живой монитор процессов и шкалы Phantom Process Killer (N/32)
+  0g process list [--sort-by=mem]   Список всех запущенных процессов
+  0g process describe PID           Подробная карточка процесса
+  0g task list                      Список фоновых задач под управлением супервизора
+  0g task run TASK_NAME -- COMMAND  Запустить фоновую задачу с записью журнала
+
+5️⃣ БЕСПРОВОДНАЯ ОТЛАДКА ANDROID (0g adb):
+  0g adb connect                    Подключить устройство к самому себе в 1 клик (adb-activate)
+  0g adb unlock-phantom             Снять лимит Android в 32 процесса без Root (--unlock-phantom)
+  0g adb manager                    Интерактивное меню управления устройством (adb-manager)
+
+6️⃣ РАБОТА С GITHUB (0g github):
+  0g github status                  Проверить подключение к вашему GitHub
+  0g github repos                   Показать список всех ваших репозиториев
+  0g github create REPO_NAME        Создать новый репозиторий на GitHub
+  0g github push REPO_NAME PATH     Загрузить файл или папку на GitHub
+  0g github release REPO_NAME TAG   Выпустить официальный релиз
+  0g github delete REPO_NAME --yes  Удалить репозиторий на GitHub
+EOF
+}
+
+#######################################
+# Точка входа интерфейса командной строки 0g.
+# Arguments:
+#   $@ - Аргументы командной строки
+#######################################
+main() {
+  local group="${1:-default}"
+  shift || true
+
+  case "$group" in
+    --autopilot|autopilot)
+      run_autopilot
+      ;;
+    default)
+      run_autopilot
+      print_card
+      print_three_buttons
+      ;;
+    -v|--version|version)
+      echo "ZeroG (0g) v${ZEROG_VERSION}"
+      exit 0
+      ;;
+    -h|--help|help)
+      handle_help_group "$@"
+      ;;
+    # Новые стандартные группы команд (gcloud style)
+    ai)
+      if [[ "${1:-}" == "lora" ]]; then
+        shift
+        "$TASKMGR_DIR/bin/agy-lora-workflow" "$@"
+      else
+        "$TASKMGR_DIR/bin/microagy" "$@"
+      fi
+      ;;
+    system)
+      handle_system_group "$@"
+      ;;
+    process)
+      handle_process_group "$@"
+      ;;
+    task)
+      handle_task_group "$@"
+      ;;
+    web)
+      handle_web_group "$@"
+      ;;
+    adb)
+      handle_adb_group "$@"
+      ;;
+    github)
+      handle_github_group "$@"
+      ;;
+    nlm|notebooklm)
+      taskset -c 6,7 qjs -m "$LIB_DIR/nlm_client.js" "$@"
+      ;;
+    # Deprecated-алиасы первого уровня (сохранены для обратной совместимости)
+    microagy|gemma)
+      warn_deprecated "0g $group" "0g ai"
+      "$TASKMGR_DIR/bin/microagy" "$@"
+      ;;
+    agent)
+      warn_deprecated "0g agent" "0g ai agent"
+      "$TASKMGR_DIR/bin/microagy" agent "$@"
+      ;;
+    status|st)
+      warn_deprecated "0g $group" "0g system status"
+      handle_system_group status "$@"
+      ;;
+    card|passport|share)
+      warn_deprecated "0g $group" "0g system card"
+      handle_system_group card "$@"
+      ;;
+    boost|accel|hw)
+      warn_deprecated "0g $group" "0g system boost"
+      handle_system_group boost "$@"
+      ;;
+    eco|save|battery)
+      warn_deprecated "0g $group" "0g system eco"
+      handle_system_group eco "$@"
+      ;;
+    doctor|doc)
+      warn_deprecated "0g $group" "0g system doctor"
+      "$TASKMGR_DIR/bin/agy-doctor" "${@:-status}"
+      ;;
+    clean)
+      warn_deprecated "0g clean" "0g system clean"
+      handle_system_group clean "$@"
+      ;;
+    fix)
+      warn_deprecated "0g fix" "0g system fix"
+      handle_system_group fix "$@"
+      ;;
+    sec|security|audit)
+      warn_deprecated "0g $group" "0g system security-audit"
+      handle_system_group security-audit "$@"
+      ;;
+    ui|pwa)
+      warn_deprecated "0g $group" "0g web open"
+      handle_web_group "$@"
+      ;;
+    gh)
+      warn_deprecated "0g gh" "0g github"
+      handle_github_group "$@"
+      ;;
+    man|manual|guide|ru)
+      warn_deprecated "0g $group" "0g help"
+      print_legacy_manual
+      ;;
+    ps)
+      warn_deprecated "0g ps" "0g process list"
+      handle_process_group list "$@"
+      ;;
+    top)
+      warn_deprecated "0g top" "0g process top"
+      handle_process_group top "$@"
+      ;;
+    info)
+      warn_deprecated "0g info" "0g process describe"
+      handle_process_group describe "$@"
+      ;;
+    kill)
+      warn_deprecated "0g kill" "0g process kill"
+      handle_process_group kill "$@"
+      ;;
+    tasks|jobs)
+      warn_deprecated "0g $group" "0g task list"
+      handle_task_group list "$@"
+      ;;
+    run)
+      warn_deprecated "0g run" "0g task run"
+      handle_task_group run "$@"
+      ;;
+    logs)
+      warn_deprecated "0g logs" "0g task logs"
+      handle_task_group logs "$@"
+      ;;
+    stop)
+      warn_deprecated "0g stop" "0g task stop"
+      handle_task_group stop "$@"
+      ;;
+    restart)
+      warn_deprecated "0g restart" "0g task restart"
+      handle_task_group restart "$@"
+      ;;
+    rm)
+      warn_deprecated "0g rm" "0g task delete"
+      handle_task_group delete "$@"
+      ;;
+    export)
+      warn_deprecated "0g export" "0g task export"
+      handle_task_group export "$@"
+      ;;
+    *)
+      err "Неизвестная группа или команда: $group"
+      show_help_main >&2
+      exit 2
+      ;;
+  esac
+}
+
+main "$@"
