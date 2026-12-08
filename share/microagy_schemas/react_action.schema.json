@@ -1,0 +1,21 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "MicroAGY ReAct v2 Tool Action",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["thought", "action"],
+  "properties": {
+    "thought": { "type": "string", "minLength": 4, "maxLength": 240 },
+    "action": { "type": "string", "enum": ["RUN", "READ", "WRITE", "FINISH"] },
+    "command": { "type": "string", "maxLength": 256 },
+    "path": { "type": "string", "maxLength": 256 },
+    "content": { "type": "string", "maxLength": 1500 },
+    "summary": { "type": "string", "maxLength": 600 }
+  },
+  "oneOf": [
+    { "properties": { "action": { "const": "RUN" } }, "required": ["command"] },
+    { "properties": { "action": { "const": "READ" } }, "required": ["path"] },
+    { "properties": { "action": { "const": "WRITE" } }, "required": ["path", "content"] },
+    { "properties": { "action": { "const": "FINISH" } }, "required": ["summary"] }
+  ]
+}
