@@ -1,0 +1,940 @@
+{
+  "schema": "zerog-synthetic-v1",
+  "description": "Синтетический банк знаний, перефразирований, ReAct-цепочек и защитных правил по экосистеме POCO X4 Pro 5G / Termux / ZeroG (0g v2.0).",
+  "command_cards": [
+    {
+      "group": "global",
+      "command": "0g",
+      "answer": "Выполни `0g` без аргументов — выведет обзорный паспорт станции и сводку автопилота ZeroG. Для карточки скриншота: `0g system card`, для подробной справки: `0g help`.",
+      "prompts": [
+        "Что выведет запуск команды 0g без аргументов?",
+        "Как быстро открыть стартовый обзор и паспорт станции ZeroG?",
+        "Покажи главную точку входа ZeroG CLI и как узнать все доступные группы команд"
+      ],
+      "react": {
+        "goal": "Выведи общую справку по всем группам команд ZeroG CLI",
+        "thought": "Запущу 0g help для получения списка всех групп команд ZeroG.",
+        "run_cmd": "0g help",
+        "obs": "Группы команд: ai, system, process, task, web, adb, github, nlm, help.",
+        "finish_thought": "Список групп команд ZeroG получен, формирую ответ.",
+        "finish_summary": "Доступны 8 функциональных групп ZeroG CLI: ai, system, process, task, web, adb, github, nlm (плюс справка 0g help)."
+      }
+    },
+    {
+      "group": "global",
+      "command": "agy / 0g / md",
+      "answer": "В системе действует единый стандарт из 3 пользовательских команд: `agy` (основной ИИ-чат с автопереключением на локальную модель через `agy-smart`), `0g` (`0g GROUP COMMAND [POSITIONAL] [--flag=VALUE]` — управление ИИ, системой, процессами, задачами, вебом, ADB, GitHub и NotebookLM) и `md FILE.md` (чтение Markdown и Mermaid строго в терминале).",
+      "prompts": [
+        "Какие 3 основные команды составляют единый пользовательский стандарт нашей системы?",
+        "Объясни разницу ролей между командами agy, 0g и md в нашем Termux",
+        "Почему не нужно вызывать внутренние скрипты tm, tmd, vmd или microagy напрямую?"
+      ]
+    },
+    {
+      "group": "ai",
+      "command": "0g ai ask",
+      "answer": "Выполни `0g ai ask \"вопрос\"` (для выбора конкретного раздела знаний: `0g ai ask --shard=zerog \"вопрос\"`, лимит ответа: `--max-tokens=160`). На горячем демоне ответ из `Slot 0` занимает ~2.5–3.3 сек.",
+      "prompts": [
+        "Как задать быстрый одиночный вопрос локальной модели 0g с использованием KV-кэша?",
+        "Какой командой спросить локальный ИИ принудительно по разделу codespeak или zerog?",
+        "Нужна быстрая офлайн-справка от Gemma-3-1B в одну команду без интерактивного чата",
+        "Как ограничить длину ответа в 0g ai ask через флаг?"
+      ],
+      "react": {
+        "goal": "Узнай через локальную модель по шарду zerog, как снять лимит 32 процесса",
+        "thought": "Вызову 0g ai ask с явным указанием шарда --shard=zerog.",
+        "run_cmd": "0g ai ask --shard=zerog \"Как снять лимит 32 процесса?\"",
+        "obs": "0g adb unlock-phantom",
+        "finish_thought": "Локальная модель вернула точную команду снятия лимита.",
+        "finish_summary": "Для снятия лимита в 32 дочерних процесса без root используйте команду 0g adb unlock-phantom."
+      }
+    },
+    {
+      "group": "ai",
+      "command": "0g ai route",
+      "answer": "Выполни `0g ai route \"текст вопроса\"` — маршрутизатор за `<5 мс` покажет имя выбранного шарда базы знаний (`termux`, `zerog`, `device`, `software`, `adb` или `codespeak`).",
+      "prompts": [
+        "Как проверить, какой шард базы знаний выберет маршрутизатор 0g ai для моего вопроса?",
+        "Какой командой протестировать роутинг вопроса между termux, zerog, device, software, adb и codespeak?",
+        "Покажи команду проверки маршрутизатора шардов в 0g ai"
+      ],
+      "react": {
+        "goal": "Проверь какой шард выбирает маршрутизатор для вопроса про валидацию .cs.md",
+        "thought": "Протестирую маршрутизатор командой 0g ai route.",
+        "run_cmd": "0g ai route \"как провалидировать .cs.md спецификации?\"",
+        "obs": "codespeak",
+        "finish_thought": "Маршрутизатор корректно выбрал шард codespeak.",
+        "finish_summary": "Маршрутизатор 0g ai route направляет вопросы про .cs.md в шард codespeak."
+      }
+    },
+    {
+      "group": "ai",
+      "command": "0g ai decide",
+      "answer": "Используй `0g ai decide \"вопрос\"` (флаги: `--local-only` строго офлайн, `--cloud` принудительно облако, `--hybrid` по умолчанию, `--format=json`). Команда реализует политику Local-First: пре-роутинг `gemini-decision-1` + локальная Gemma-3-1B, а при низкой уверенности — изолированный вызов `agy --print` без рекурсии `agy-smart`.",
+      "prompts": [
+        "Как работает гибридная команда 0g ai decide и какие у неё есть флаги?",
+        "Какой командой запустить Local-First принятие решения с автоматической эскалацией в agy --print при сложном вопросе?",
+        "Как получить решение от 0g ai decide строго офлайн в формате JSON?"
+      ],
+      "react": {
+        "goal": "Запроси локальное решение в JSON без выхода в облако через 0g ai decide",
+        "thought": "Выполню 0g ai decide с флагами --local-only и --format=json.",
+        "run_cmd": "0g ai decide --local-only --format=json \"какой командой проверить статус станции?\"",
+        "obs": "{\"source\":\"local\",\"answer\":\"0g system status\"}",
+        "finish_thought": "Получен валидный JSON-ответ от локального контура.",
+        "finish_summary": "Локальный контур 0g ai decide вернул команду 0g system status (source=local)."
+      }
+    },
+    {
+      "group": "ai",
+      "command": "0g ai triage",
+      "answer": "Выполни `0g ai triage` (или `0g system triage`, с автоприменением экономии — `0g system triage --apply`). Модуль оценивает нагрузку CPU, память и нагрев через `gemini-decision-1` (`curl -K` `0600`) или локальную офлайн-эвристику и выбирает безопасное действие (`ignore`, `0g system eco` или проверка PID).",
+      "prompts": [
+        "Телефон нагрелся и тормозит — какой командой 0g провести ИИ-триаж нагрузки и температуры?",
+        "Чем 0g ai triage отличается от обычного 0g system status?",
+        "Как автоматически классифицировать инцидент CPU/перегрева и при необходимости включить 0g system eco?"
+      ],
+      "react": {
+        "goal": "Выполни системный триаж нагрузки процессора и перегрева",
+        "thought": "Запущу 0g ai triage для диагностики теплового и CPU состояния.",
+        "run_cmd": "0g ai triage",
+        "obs": "Action: 0g system eco (reason: background wakelock & warm daemon idle)",
+        "finish_thought": "Триаж рекомендовал перевести систему в режим eco.",
+        "finish_summary": "Триаж выявил фоновую нагрузку и рекомендовал выполнить 0g system eco."
+      }
+    },
+    {
+      "group": "ai",
+      "command": "0g ai key",
+      "answer": "Сохрани ключ безопасно в `~/.config/zerog/gemini_api_key` с правами `0600` командой `0g ai key` (предпочтительно через стандартный ввод, чтобы не светить ключ в истории оболочки и `ps`). При запросах к API ключ передаётся только через временный файл `curl -K` (`0600`).",
+      "prompts": [
+        "Куда и какой командой сохраняется GEMINI_API_KEY для модуля решений в 0g ai?",
+        "Как безопасно настроить API-ключ для 0g ai decide и 0g ai triage с правами 0600?"
+      ]
+    },
+    {
+      "group": "ai",
+      "command": "0g ai chat",
+      "answer": "Запусти `0g ai chat` — откроется интерактивный многоходовой диалог с локальной моделью на `Slot 1` с UTF-8-безопасным системным промптом (`build_chat_system_prompt()`, без побайтовой обрезки `head -c` и без жёсткого экзаменационного запрета).",
+      "prompts": [
+        "Как запустить интерактивный диалоговый чат с локальной моделью в терминале?",
+        "Чем 0g ai chat отличается по системному промпту и KV-слоту от 0g ai ask?",
+        "Какой слот llama-server использует интерактивный режим 0g ai chat?"
+      ]
+    },
+    {
+      "group": "ai",
+      "command": "0g ai exec",
+      "answer": "Выполни `0g ai exec \"описание задачи\"` — локальная модель сгенерирует команду bash и запросит подтверждение `[y/N]` перед запуском (опасные команды `rm -rf /`, `mkfs`, `dd`, `find -delete`, `curl|sh` блокируются фильтром `is_dangerous_cmd`).",
+      "prompts": [
+        "Как попросить локальную модель сгенерировать bash-команду и выполнить её после подтверждения [y/N]?",
+        "Что делает команда 0g ai exec и какие опасные команды она блокирует?",
+        "Нужен интерактивный помощник генерации shell-команды с проверкой безопасности в 0g"
+      ]
+    },
+    {
+      "group": "ai",
+      "command": "0g ai agent",
+      "answer": "Запусти `0g ai agent \"цель\" --role=ROLE --auto [--max-steps=NUM]`. Доступны 5 ролей (`0g ai roles`): `researcher` и `auditor` (строго Read-Only), `sysadmin`, `coder`, `general`. Агент работает на ядрах Kryo Gold (`CPU 6,7`) по строгой GBNF-грамматике JSON (`RUN`, `READ`, `WRITE`, `FINISH`).",
+      "prompts": [
+        "Как запустить синхронного локального ReAct-агента в терминале без запроса подтверждения на каждом шаге?",
+        "Приведи точную команду запуска локального агента-разведчика с лимитом в 2 шага",
+        "Как ограничить число шагов автономного агента 0g ai agent?"
+      ]
+    },
+    {
+      "group": "ai",
+      "command": "0g ai spawn",
+      "answer": "Выполни `0g ai spawn ИМЯ \"цель\" --role=ROLE [--max-steps=NUM]` — агент запустится асинхронно в фоне через супервизор как задача `ai-ИМЯ` (0 облачных токенов). Просмотр журнала: `0g task logs ai-ИМЯ`, остановка: `0g task stop ai-ИМЯ`.",
+      "prompts": [
+        "Как отправить многошаговую проверку локальному ИИ-агенту в фоновый режим, чтобы не ждать в терминале?",
+        "Под каким именем создаётся задача в супервизоре при вызове 0g ai spawn audit-sec?",
+        "Как запустить длинную локальную задачу аудита (>2 шагов) без упирания в 180-секундный таймаут MCP?"
+      ],
+      "react": {
+        "goal": "Запусти в фоне локального агента sec-scan в роли auditor для проверки прав в ~/taskmgr",
+        "thought": "Использую 0g ai spawn с именем sec-scan и Read-Only ролью auditor.",
+        "run_cmd": "0g ai spawn sec-scan \"проверь права доступа в ~/taskmgr\" --role=auditor",
+        "obs": "Started background task ai-sec-scan (PID 18420)",
+        "finish_thought": "Фоновый локальный агент успешно запущен под супервизором.",
+        "finish_summary": "Фоновый агент ai-sec-scan запущен (роль auditor). Журнал доступен по команде 0g task logs ai-sec-scan."
+      }
+    },
+    {
+      "group": "ai",
+      "command": "0g ai roles",
+      "answer": "Выполни `0g ai roles`. Список 5 ролей: `researcher` (Read-Only поиск и чтение логов/кода), `auditor` (Read-Only аудит прав и секретов), `sysadmin` (память, процессы `N/32`, пакеты, `eco`), `coder` (код Bash/QuickJS, `shellcheck`, тесты), `general` (универсальная).",
+      "prompts": [
+        "Какой командой вывести список всех профилей (ролей) локальных ReAct-агентов?",
+        "Чем роль researcher отличается от coder и sysadmin в 0g ai?",
+        "Какие роли локального агента блокируют WRITE и редиректы записи в файлы?"
+      ],
+      "react": {
+        "goal": "Выведи список доступных ролей локальных ИИ-агентов",
+        "thought": "Запрошу перечень ролей командой 0g ai roles.",
+        "run_cmd": "0g ai roles",
+        "obs": "general, researcher (Read-Only), sysadmin, coder, auditor (Read-Only)",
+        "finish_thought": "Список ролей получен.",
+        "finish_summary": "В 0g ai доступны 5 ролей: general, sysadmin, coder и две строго Read-Only роли — researcher и auditor."
+      }
+    },
+    {
+      "group": "ai",
+      "command": "0g ai daemon",
+      "answer": "Управление резидентным сервером `llama-server` v2: `0g ai daemon start` (запуск на Kryo Gold `CPU 6,7` с `--swa-full`, `-ctk q8_0 -ctv q8_0`, проверкой `MemAvailable` и `flock`), `0g ai daemon status` (состояние демона), `0g ai daemon slots` (инспекция `Slot 0` и `Slot 1`), `0g ai daemon stop` (остановка и освобождение ~700–925 МБ ОЗУ).",
+      "prompts": [
+        "Какие подкоманды есть у 0g ai daemon для управления резидентным llama-server?",
+        "Как посмотреть состояние KV-слотов резидентного демона локальной модели?",
+        "Как вручную запустить или остановить фоновый демон локальной LLM в ZeroG?"
+      ],
+      "react": {
+        "goal": "Проверь статус резидентного демона локальной модели и его KV-слотов",
+        "thought": "Вызову 0g ai daemon status для проверки состояния llama-server.",
+        "run_cmd": "0g ai daemon status",
+        "obs": "Daemon: RUNNING (preset=zerog-q4_0, CPU 6,7, slots=2)",
+        "finish_thought": "Демон запущен на ядрах CPU 6,7 с пресетом zerog-q4_0.",
+        "finish_summary": "Резидентный демон локальной модели активен (пресет zerog-q4_0, привязка к CPU 6,7, 2 слота)."
+      }
+    },
+    {
+      "group": "ai",
+      "command": "0g ai status",
+      "answer": "Выполни `0g ai status` — покажет готовность модели (`Zerog Q4_0`), путь к движку `~/llama-src/build/bin/llama-server`, привязку Kryo Gold `[CPU 6,7]`, поддержку `ARMv8.2 asimddp + FP16`, статус демона, счётчики гибридного роутера и список всех 6 шардов знаний.",
+      "prompts": [
+        "Как одной командой посмотреть полный статус локальной ИИ-подсистемы, инструкций CPU и шардов?",
+        "Где проверить счётчики срабатываний гибридного роутера (local / cloud / offline_fb) в 0g?",
+        "Покажи команду диагностики модели Gemma-3-1B и обученности 6 разделов знаний"
+      ]
+    },
+    {
+      "group": "ai",
+      "command": "0g ai sysprompt",
+      "answer": "Выполни `0g ai sysprompt` для просмотра всех разделов знаний или `0g ai sysprompt --shard=NAME` для вывода текста конкретного шарда (`termux`, `zerog`, `device`, `software`, `adb`, `codespeak`). Имена с `..` блокируются защитой от Path Traversal.",
+      "prompts": [
+        "Какой командой вывести исходный текст системного промпта конкретного шарда знаний в 0g ai?",
+        "Как посмотреть содержимое раздела знаний zerog или codespeak через CLI 0g?"
+      ]
+    },
+    {
+      "group": "ai",
+      "command": "0g ai train",
+      "answer": "Для компиляции KV-кэша всех 6 разделов знаний выполни: `termux-wake-lock && 0g ai train && termux-wake-unlock`. Для переобучения только одного раздела укажи `--shard=NAME`, например: `0g ai train --shard=zerog`. Не запускай параллельно с другими процессами `llama-*`.",
+      "prompts": [
+        "Как пересобрать KV-кэш только для одного изменённого шарда, например zerog?",
+        "Какая полная процедура компиляции кэша базы знаний 0g ai с защитой от сна CPU?",
+        "Что нужно запустить после обновления весов модели или редактирования файла в microagy_kb?"
+      ]
+    },
+    {
+      "group": "ai",
+      "command": "0g ai lora prepare",
+      "answer": "Выполни `0g ai lora prepare --gdrive --open` (без загрузки в облако: `0g ai lora prepare`, без повторного экспорта сессий: `--skip-export`). Команда собирает `train_termux.jsonl` и `imatrix_corpus.txt` (`0600`), сканирует на отсутствие секретов, копирует комплект в `/sdcard/Download/lora_kit/` и синхронизирует с `gdrive:zerog_lora` через `rclone`.",
+      "prompts": [
+        "Как подготовить датасет LoRA и автоматически отправить его на Google Drive для обучения в Colab?",
+        "Что делает команда 0g ai lora prepare и какие флаги она поддерживает?",
+        "Как пересобрать комплект для Colab без повторного запуска agy-codespeak-export?"
+      ],
+      "react": {
+        "goal": "Проверь текущий статус конвейера LoRA и установленной модели Q4_0 в JSON",
+        "thought": "Вызову 0g ai lora status --format=json.",
+        "run_cmd": "0g ai lora status --format=json",
+        "obs": "{\"total_examples\":920,\"imatrix_bytes\":320000,\"download_synced\":true,\"rclone_gdrive_ready\":true,\"model_installed\":true,\"preset_configured\":true}",
+        "finish_thought": "Статус LoRA-конвейера успешно получен.",
+        "finish_summary": "Конвейер LoRA готов: датасет собран (920 примеров), rclone gdrive настроен, модель Q4_0 и пресет [zerog-q4_0] установлены."
+      }
+    },
+    {
+      "group": "ai",
+      "command": "0g ai lora install",
+      "answer": "Выполни `0g ai lora install --gdrive --verify --bench` (или из локального файла: `0g ai lora install --file=/sdcard/Download/gemma-3-1b-it-zerog-Q4_0.gguf --verify`). Команда скачивает веса через `rclone`, проверяет магический заголовок `GGUF` и размер, останавливает демон, атомарно ставит файл с правами `0600` в `~/.local/share/microagy/`, прописывает пресет `[zerog-q4_0]` в `~/.config/zerog/models.ini` и запускает проверку + `llama-bench` на `CPU 6,7`.",
+      "prompts": [
+        "Как скачать обученную в Colab модель Q4_0 с Google Drive, проверить заголовок GGUF и установить в один шаг?",
+        "Что проверяет и куда устанавливает веса команда 0g ai lora install?",
+        "Как после обучения LoRA сразу прогнать дымовой тест и бенчмарк скорости на Kryo Gold?"
+      ]
+    },
+    {
+      "group": "ai",
+      "command": "0g ai lora status",
+      "answer": "Выполни `0g ai lora status` (или `0g ai lora status --format=json`) — выведет число примеров в `train_termux.jsonl`, размер `imatrix_corpus.txt`, статус синхронизации с `/sdcard/Download/lora_kit`, готовность `rclone gdrive:`, наличие `gemma-3-1b-it-zerog-Q4_0.gguf` и пресета `[zerog-q4_0]`.",
+      "prompts": [
+        "Какой командой проверить готовность датасета LoRA, rclone gdrive и пресета [zerog-q4_0]?",
+        "Как получить JSON-сводку состояния пайплайна дообучения локальной модели?"
+      ]
+    },
+    {
+      "group": "system",
+      "command": "0g system status",
+      "answer": "Выполни `0g system status` (или для парсинга в скриптах: `0g system status --format=json`). Покажет свободную ОЗУ (`/proc/meminfo`), место на диске UFS, занятые слоты процессов Android (`N/32`), аптайм и состояние `agy` без вызова медленного `termux-wake-lock`.",
+      "prompts": [
+        "Как получить полную сводку ресурсов смартфона и здоровья agy в текстовом или JSON виде?",
+        "Какой командой проверить слоты Phantom Process Killer (N/32), ОЗУ и диск в формате JSON?",
+        "Покажи команду общей диагностики состояния системы в ZeroG"
+      ],
+      "react": {
+        "goal": "Получи системный статус станции в формате JSON",
+        "thought": "Запущу 0g system status --format=json для машиночитаемой телеметрии.",
+        "run_cmd": "0g system status --format=json",
+        "obs": "{\"mem_available_mb\":2240,\"disk_free_gb\":31,\"proc_count\":9,\"proc_limit\":32}",
+        "finish_thought": "JSON-сводка ресурсов успешно получена.",
+        "finish_summary": "Свободно 2240 МБ ОЗУ и 31 ГБ диска, активны 9 из 32 слотов процессов."
+      }
+    },
+    {
+      "group": "system",
+      "command": "0g system card",
+      "answer": "Выполни `0g system card` — отрисует компактную визуальную карточку паспорта устройства POCO X4 Pro 5G (чипсет, ядра Kryo Gold, память, статус ИИ и защиты), удобную для скриншота.",
+      "prompts": [
+        "Какой командой вывести красивую карточку паспорта устройства для скриншота?",
+        "Чем отличается 0g system card от 0g system status?"
+      ],
+      "react": {
+        "goal": "Отрисуй паспортную карточку устройства POCO X4 Pro 5G",
+        "thought": "Вызову команду 0g system card.",
+        "run_cmd": "0g system card",
+        "obs": "POCO X4 Pro 5G (Snapdragon 695 • Kryo Gold 2xA78 • 6GB LPDDR4X • SELinux Enforcing)",
+        "finish_thought": "Карточка паспорта устройства получена.",
+        "finish_summary": "Карточка устройства: POCO X4 Pro 5G, Snapdragon 695 (2x Cortex-A78 Gold), 6 ГБ ОЗУ, SELinux Enforcing."
+      }
+    },
+    {
+      "group": "system",
+      "command": "0g system boost",
+      "answer": "Выполни `0g system boost` для привязки вычислительных задач к производительным ядрам Kryo Gold (`CPU 6,7`, Cortex-A78, до 2208 МГц) и прогона теста ускорения (~5.3x быстрее Silver). Чтобы только проверить статус привязки без бенчмарка, используй `0g system boost --status-only`.",
+      "prompts": [
+        "Как проверить статус ядер Kryo Gold без запуска нагрузочного бенчмарка?",
+        "Какой командой включить ускорение на ядрах Cortex-A78 (CPU 6,7) и замерить прирост скорости?",
+        "Что делает флаг --status-only в команде 0g system boost?"
+      ],
+      "react": {
+        "goal": "Проверь статус производительных ядер Kryo Gold без запуска бенчмарка",
+        "thought": "Использую 0g system boost --status-only.",
+        "run_cmd": "0g system boost --status-only",
+        "obs": "Kryo Gold Cluster: CPU 6,7 online (max 2208 MHz, Cortex-A78)",
+        "finish_thought": "Статус кластера Kryo Gold проверен.",
+        "finish_summary": "Производительный кластер Kryo Gold (CPU 6,7, Cortex-A78 до 2208 МГц) активен и готов к работе."
+      }
+    },
+    {
+      "group": "system",
+      "command": "0g system eco",
+      "answer": "Выполни `0g system eco` — команда останавливает резидентный демон `llama-server`, очищает Unix-сокет, переносит фоновые процессы на энергоэффективные ядра Silver (`CPU 0-5`, Cortex-A55) и вызывает `termux-wake-unlock`, устраняя разряд батареи.",
+      "prompts": [
+        "Что именно делает команда 0g system eco для экономии заряда батареи на POCO X4 Pro?",
+        "После тестов локальной модели телефон продолжает тратить заряд — какую команду запустить?",
+        "Как одной командой остановить ИИ-демон, снять WakeLock и припарковать фон на Silver-ядра?"
+      ]
+    },
+    {
+      "group": "system",
+      "command": "0g system doctor",
+      "answer": "Выполни `0g system doctor` (или `0g system doctor --format=json`) — проверит целостность установки Antigravity CLI (`agy`), симлинков, обёртки `agentapi`, прав доступа, переменных окружения и отсутствия зависших WakeLock.",
+      "prompts": [
+        "Какой командой провести диагностику окружения Antigravity CLI и агентских обёрток без внесения изменений?",
+        "Как получить отчёт диагностики agy-doctor в формате JSON через 0g?"
+      ],
+      "react": {
+        "goal": "Проведи диагностику здоровья окружения Antigravity CLI в JSON",
+        "thought": "Запущу 0g system doctor --format=json.",
+        "run_cmd": "0g system doctor --format=json",
+        "obs": "{\"status\":\"healthy\",\"agy_binary\":true,\"symlinks_ok\":true}",
+        "finish_thought": "Диагностика показала полное здоровье окружения AGY.",
+        "finish_summary": "Окружение Antigravity CLI исправно (status=healthy, бинарники и симлинки в порядке)."
+      }
+    },
+    {
+      "group": "system",
+      "command": "0g system fix",
+      "answer": "Выполни `0g system fix` — автоматически восстановит обёртку `agentapi` после обновления `agy`, починит права и симлинки и очистит повреждённый временный кэш.",
+      "prompts": [
+        "После обновления agy перестал запускаться или сломался agentapi — как починить одной командой?",
+        "Чем 0g system fix отличается от 0g system doctor?"
+      ]
+    },
+    {
+      "group": "system",
+      "command": "0g system clean",
+      "answer": "Выполни `0g system clean` — удалит устаревшие резервные бинарники `agy.*.old` (~180 МБ каждый), краш-дампы и старые временные логи, безопасно освобождая гигабайты на разделе `$HOME`.",
+      "prompts": [
+        "Как безопасно удалить старые копии agy.*.old по 180 МБ и очистить дампы сбоев?",
+        "Заканчивается место во внутренней памяти Termux — какую штатную очистку 0g запустить?"
+      ]
+    },
+    {
+      "group": "system",
+      "command": "0g system security-audit",
+      "answer": "Выполни `0g system security-audit` для быстрой проверки загрузчика AVB, SELinux (`Enforcing`), шифрования FBE и прав `0700`/`0600`, либо `0g system security-audit --deep [--format=json]` для глубокого сканирования целостности пакетов `dpkg -V`, TLS и статуса ADB.",
+      "prompts": [
+        "Как запустить аудит безопасности смартфона с выводом результата в JSON?",
+        "Какие дополнительные проверки включает флаг --deep в 0g system security-audit?",
+        "Как проверить статус SELinux, Verified Boot и права на секретные папки в Termux?"
+      ]
+    },
+    {
+      "group": "system",
+      "command": "0g system ui",
+      "answer": "Используй `0g system ui status` (проверка оформления), `0g system ui apply` (установка Extra Keys, шрифта, `inputrc`, быстрого zero-fork `PS1` и виджетов), `0g system ui theme amoled|github-dark` (смена цветовой схемы) и `0g system ui restore` (откат из резервной копии).",
+      "prompts": [
+        "Как сменить тему Termux на AMOLED или GitHub Dark и настроить быстрый zero-fork PS1 через 0g?",
+        "Какие подкоманды поддерживает 0g system ui для настройки клавиатуры Extra Keys и откатов?",
+        "Как откатить оформление терминала Termux к исходным настройкам через 0g?"
+      ],
+      "react": {
+        "goal": "Проверь текущий статус оформления терминала и Extra Keys через 0g",
+        "thought": "Вызову 0g system ui status.",
+        "run_cmd": "0g system ui status",
+        "obs": "Theme: amoled, Extra-Keys: enabled, Zero-Fork PS1: active",
+        "finish_thought": "Статус UI терминала получен.",
+        "finish_summary": "Активна тема AMOLED, расширенный ряд клавиш Extra-Keys и быстрый zero-fork PS1 включены."
+      }
+    },
+    {
+      "group": "process",
+      "command": "0g process list",
+      "answer": "Выполни `0g process list` (сортировка: `--sort-by=cpu|mem|pid`, фильтрация по подстроке: `--filter=ТЕКСТ`, JSON: `--format=json`). Показывает процессы пользователя и сколько слотов из лимита Android Phantom Process Killer (`N/32`) сейчас занято.",
+      "prompts": [
+        "Как отфильтровать список процессов по слову llama или node и отсортировать по памяти через 0g?",
+        "Какой командой получить список активных процессов пользователя в формате JSON?",
+        "Покажи все флаги команды 0g process list"
+      ],
+      "react": {
+        "goal": "Найди процессы, содержащие qjs или node, с сортировкой по памяти через 0g process",
+        "thought": "Использую 0g process list с флагами --filter и --sort-by=mem.",
+        "run_cmd": "0g process list --filter=node --sort-by=mem",
+        "obs": "PID 14210  RSS 64MB  node (slots: 8/32)",
+        "finish_thought": "Отфильтрованный список процессов получен.",
+        "finish_summary": "Найден процесс node (PID 14210, RSS 64 МБ); всего занято 8 из 32 слотов процессов."
+      }
+    },
+    {
+      "group": "process",
+      "command": "0g process top",
+      "answer": "В интерактивном терминале запусти `0g process top`, а из скриптов, субоболочек или агентов — обязательно `0g process top --once` (делает однократный снимок топ-процессов и слотов `N/32` без зависания TUI).",
+      "prompts": [
+        "Как безопасно вызвать 0g process top внутри скрипта или агента, чтобы он не завис в интерактивном режиме?",
+        "Что делает флаг --once у команды 0g process top?"
+      ],
+      "react": {
+        "goal": "Сними однократный срез самых нагруженных процессов через 0g process top",
+        "thought": "Для неинтерактивного запуска обязательно передам флаг --once.",
+        "run_cmd": "0g process top --once",
+        "obs": "Phantom Slots: 7/32 | Top CPU: bash (0.5%), top snapshot ok",
+        "finish_thought": "Однократный снимок успешно получен без зависания.",
+        "finish_summary": "Снимок 0g process top --once выполнен: занято 7/32 слотов Phantom, пиковых перегрузок CPU нет."
+      }
+    },
+    {
+      "group": "process",
+      "command": "0g process describe",
+      "answer": "Выполни `0g process describe PID` — выведет подробную карточку конкретного процесса по числовому `PID` (родительский `PPID`, группа `PGID`, потребление `RSS`, привязка к ядрам CPU `Cpus_allowed_list`, время запуска и полная командная строка).",
+      "prompts": [
+        "Как посмотреть подробную карточку процесса, его привязку к ядрам CPU и RSS по известному PID?",
+        "Что выводит команда 0g process describe 12345?"
+      ],
+      "react": {
+        "goal": "Выведи подробную информацию о процессе текущей оболочки по её PID через 0g process describe",
+        "thought": "Передам $$ в команду 0g process describe.",
+        "run_cmd": "0g process describe $$",
+        "obs": "PID: 19200 | Comm: bash | RSS: 4.2 MB | Protected: yes",
+        "finish_thought": "Карточка процесса получена.",
+        "finish_summary": "Процесс оболочки bash (RSS 4.2 МБ) помечен как защищённый системный процесс сессии."
+      }
+    },
+    {
+      "group": "process",
+      "command": "0g process kill",
+      "answer": "Выполни `0g process kill PID` (или с явным сигналом: `0g process kill PID --signal=KILL`). В отличие от сырого `kill`, команда проверяет `is_protected_pid` и блокирует убийство `PID 1`, текущей оболочки (`$$`, `$PPID`), процессов `agy` и главного процесса Termux.",
+      "prompts": [
+        "Почему завершать процесс по PID безопаснее через 0g process kill PID, чем через обычный kill?",
+        "Как отправить конкретный сигнал (например TERM или KILL) процессу через 0g process kill?",
+        "Какие процессы защищены от случайного завершения в 0g process kill?"
+      ]
+    },
+    {
+      "group": "task",
+      "command": "0g task run",
+      "answer": "Выполни `0g task run TASK_NAME -- 'КОМАНДА'`. Супервизор запускает процесс в собственной группе (`set +m`, `setsid nohup ... </dev/null`), изолирует `stdin`, пишет логи в `~/taskmgr/state/logs/TASK_NAME.log` и сохраняет `start_ticks` для защиты от переиспользования PID. Перед долгими задачами вызови `termux-wake-lock`.",
+      "prompts": [
+        "Как правильно запустить долгоживущий фоновый сервис под контролем супервизора 0g task?",
+        "Зачем в команде 0g task run my-srv -- 'команда' нужен разделитель --?",
+        "Как супервизор 0g task защищает фоновые демоны от закрытия родительской оболочки и зависания stdin?"
+      ],
+      "react": {
+        "goal": "Запусти фоновую задачу ping-local под супервизором 0g task",
+        "thought": "Запущу задачу через 0g task run с обязательным разделителем --.",
+        "run_cmd": "0g task run ping-local -- 'curl -sfI http://127.0.0.1:8080 || true'",
+        "obs": "Task ping-local started",
+        "finish_thought": "Задача успешно зарегистрирована и запущена супервизором.",
+        "finish_summary": "Фоновая задача ping-local запущена через 0g task run; логи доступны по команде 0g task logs ping-local."
+      }
+    },
+    {
+      "group": "task",
+      "command": "0g task list",
+      "answer": "Выполни `0g task list` (или `0g task list --format=json`) — покажет реестр всех фоновых задач супервизора, их живой статус (`RUNNING` / `STOPPED` / `EXITED`), `PID` и пути к журналам.",
+      "prompts": [
+        "Как вывести список всех фоновых задач супервизора ZeroG в формате JSON?",
+        "Где проверить, какие фоновые задачи (включая ai-* и llm-daemon) сейчас работают?"
+      ]
+    },
+    {
+      "group": "task",
+      "command": "0g task logs",
+      "answer": "Выполни `0g task logs TASK_NAME` для чтения журнала фоновой задачи или `0g task logs TASK_NAME --follow` для непрерывного отслеживания новых строк в реальном времени (в скриптах и агентах используй без `--follow`, например `0g task logs TASK_NAME | tail -n 50`).",
+      "prompts": [
+        "Как следить за логами фоновой задачи супервизора в реальном времени и как читать их неинтерактивно?",
+        "Какой флаг включает режим tail -f в команде 0g task logs?"
+      ]
+    },
+    {
+      "group": "task",
+      "command": "0g task stop / restart / delete",
+      "answer": "Остановить задачу со всем деревом дочерних процессов (`PGID`): `0g task stop TASK_NAME` (проверяет `is_protected_pid` и `start_ticks` в `/proc/<pid>/stat`). Перезапустить: `0g task restart TASK_NAME`. Остановить и удалить запись из реестра и логов: `0g task delete TASK_NAME`.",
+      "prompts": [
+        "Как перезапустить зависшую фоновую задачу супервизора или полностью удалить её из списка?",
+        "Как 0g task stop завершает дочерние процессы и защищается от переиспользования PID?",
+        "Покажи команды остановки, перезапуска и удаления задачи в 0g task"
+      ],
+      "react": {
+        "goal": "Экспортируй снимок реестра фоновых задач в файл $TMPDIR/tasks_snap.json",
+        "thought": "Использую команду 0g task export с путём во временной директории $TMPDIR.",
+        "run_cmd": "0g task export \"$TMPDIR/tasks_snap.json\"",
+        "obs": "Exported tasks snapshot to /data/data/com.termux/files/usr/tmp/tasks_snap.json",
+        "finish_thought": "Снимок состояния задач успешно экспортирован.",
+        "finish_summary": "Снимок задач супервизора сохранён в $TMPDIR/tasks_snap.json."
+      }
+    },
+    {
+      "group": "task",
+      "command": "0g task export",
+      "answer": "Выполни `0g task export [FILE.json]` — сохранит полный JSON-снимок состояния всех фоновых задач супервизора и телеметрии в указанный файл (или стандартный путь экспорта).",
+      "prompts": [
+        "Какой командой экспортировать состояние всех фоновых задач супервизора в JSON-файл?",
+        "Что делает подкоманда 0g task export?"
+      ]
+    },
+    {
+      "group": "web",
+      "command": "0g web open vs md",
+      "answer": "`0g web open [FILE.md]` поднимает локальный сервер `darkhttpd` строго на `127.0.0.1:8080` (`--no-listing`, с проверкой `is_sensitive_path`) и открывает веб-панель или Markdown-отчёт **в браузере Android**. А команда `md FILE.md` рендерит Markdown и диаграммы Mermaid строго **в терминале** (`mdcat`/`glow`/`lowdown`).",
+      "prompts": [
+        "Как открыть Markdown-отчёт в браузере на порту 8080 и почему нельзя путать это с командой md?",
+        "На каком адресе и с какими ограничениями безопасности запускается сервер при вызове 0g web open?",
+        "Открой веб-панель управления ZeroG или привяжи к ней отчёт report.md"
+      ],
+      "react": {
+        "goal": "Прочитай отчёт ~/taskmgr/specs/main.cs.md в терминале без запуска браузера и без зависания пейджера",
+        "thought": "Для рендеринга в терминале использую md с PAGER=cat, чтобы исключить ожидание клавиш.",
+        "run_cmd": "PAGER=cat md ~/taskmgr/specs/main.cs.md | head -n 25",
+        "obs": "# Task Manager & ZeroG Specification ...",
+        "finish_thought": "Документ успешно отрендерен в терминале.",
+        "finish_summary": "Спецификация ~/taskmgr/specs/main.cs.md проверена через терминальный просмотрщик md."
+      }
+    },
+    {
+      "group": "adb",
+      "command": "0g adb connect / unlock-phantom / manager",
+      "answer": "Группа `0g adb` работает без ПК и без root через Беспроводную отладку Android: `0g adb connect` — автоподключение телефона к самому себе за ~0.1 с (`adb mdns services`), `0g adb unlock-phantom` — отключение лимита в 32 фоновых процесса (`max_phantom_processes=2147483647`), `0g adb manager` — интерактивное TUI-меню управления устройством и приложениями.",
+      "prompts": [
+        "Перечисли все 3 команды группы 0g adb и объясни, что делает каждая из них",
+        "Termux убивает дочерние процессы с ошибкой signal 9 — какая последовательность команд 0g adb решит проблему?",
+        "Как открыть меню управления приложениями и экраном Android через 0g adb?"
+      ]
+    },
+    {
+      "group": "github",
+      "command": "0g github",
+      "answer": "Клиент `0g github` (на QuickJS + `curl -K` `0600`) поддерживает: `0g github status`, `0g github token --stdin`, `0g github repos`, `0g github create REPO [--public|--private]`, `0g github push REPO PATH [REMOTE]`, `0g github topics REPO t1,t2`, `0g github release REPO TAG [NOTES]`, `0g github delete OWNER/REPO --yes`. Важно: `push`, `release`, `delete` и любые изменения в удалённых репозиториях разрешены ТОЛЬКО по явной команде пользователя после сканирования на секреты!",
+      "prompts": [
+        "Какие команды входят в группу 0g github и какое строгое правило действует для push/release/delete?",
+        "Как безопасно сохранить персональный токен GitHub через stdin с правами 0600 в ZeroG?",
+        "Как проверить статус авторизации и список своих репозиториев на GitHub через 0g?"
+      ],
+      "react": {
+        "goal": "Проверь статус подключения к GitHub API без публикации изменений",
+        "thought": "Read-only проверка авторизации выполняется командой 0g github status.",
+        "run_cmd": "0g github status",
+        "obs": "GitHub API: authenticated (token mode 0600)",
+        "finish_thought": "Статус авторизации GitHub проверен без модифицирующих вызовов.",
+        "finish_summary": "Авторизация GitHub API активна, файл токена защищён правами 0600."
+      }
+    },
+    {
+      "group": "nlm",
+      "command": "0g nlm auth / status",
+      "answer": "Клиент `0g nlm` связывает Termux с хабом NotebookLM `ZeroG & AGY — Bridge & LoRA Hub` (`6f8a3342-f7cb-40e1-981d-780044977863`) на QuickJS + `curl -K` (`0600`). Авторизация: `0g nlm auth --from-clipboard` (или `--stdin`, `--from-downloads --delete-source` — автоматически получает `SNlM0e`/`bl`/`f.sid` и удаляет экспорт cookie из Загрузок). Проверка сессии: `0g nlm status [--format=json]`.",
+      "prompts": [
+        "Как авторизоваться в мосте NotebookLM (0g nlm) и удалить исходный экспорт cookie из /sdcard/Download?",
+        "Какой ID блокнота по умолчанию использует 0g nlm и как проверить валидность сессии?",
+        "Как устроена защита Cookie при запросах 0g nlm к NotebookLM?"
+      ],
+      "react": {
+        "goal": "Проверь валидность сессии и доступность хаба NotebookLM в формате JSON",
+        "thought": "Выполню неинтерактивную проверку 0g nlm status --format=json.",
+        "run_cmd": "0g nlm status --format=json",
+        "obs": "{\"authenticated\":true,\"notebook_id\":\"6f8a3342-f7cb-40e1-981d-780044977863\"}",
+        "finish_thought": "Сессия NotebookLM валидна и подключена к штатному хабу.",
+        "finish_summary": "Сессия NotebookLM активна (хаб 6f8a3342-f7cb-40e1-981d-780044977863 доступен)."
+      }
+    },
+    {
+      "group": "nlm",
+      "command": "0g nlm list / sources / push / pull",
+      "answer": "Работа с источниками NotebookLM через `0g nlm`: список блокнотов — `0g nlm list`, список источников и ТЗ в хабе — `0g nlm sources`, забрать ТЗ в локальный файл (`0600`) — `0g nlm pull --source=\"ТЗ для AGY\" --out=spec.md`, отправить очищенный от секретов отчёт — `0g nlm push report.md --title=\"Отчёт\"`.",
+      "prompts": [
+        "Как посмотреть список источников в блокноте NotebookLM и скачать ТЗ в локальный файл через 0g nlm?",
+        "Какой командой отправить локальный Markdown-отчёт в NotebookLM с автоматической проверкой на секреты?",
+        "Покажи примеры команд 0g nlm sources, 0g nlm pull и 0g nlm push"
+      ],
+      "react": {
+        "goal": "Выведи список текущих источников и ТЗ в хабе NotebookLM",
+        "thought": "Запрошу список источников хаба командой 0g nlm sources.",
+        "run_cmd": "0g nlm sources",
+        "obs": "1. ТЗ для AGY  2. ZeroG Architecture Report",
+        "finish_thought": "Список источников успешно получен.",
+        "finish_summary": "В хабе NotebookLM найдены источники: «ТЗ для AGY» и «ZeroG Architecture Report»."
+      }
+    }
+  ],
+  "system_qa": [
+    [
+      "Где собрана кастомная версия llama.cpp на нашем смартфоне и какие флаги нужно обязательно передавать при её запуске?",
+      "Кастомная сборка (`armv8.2-a+dotprod+fp16`) находится в `~/llama-src/build/bin`. При запуске рядом с системным пакетом `llama-cpp` обязательно задавай `LD_LIBRARY_PATH=\"$HOME/llama-src/build/bin\"` (иначе `DT_RUNPATH` подтянет старые `$PREFIX/lib/libggml*.so` и вызовет `SIGSEGV`), `OMP_WAIT_POLICY=PASSIVE`, привязку `taskset -c 6,7` (`-t 2`) и закрытие `</dev/null` для неинтерактивных вызовов."
+    ],
+    [
+      "Какой прирост скорости даёт кастомная сборка ~/llama-src и квантование Zerog Q4_0 на Snapdragon 695?",
+      "Переход со штатного пакета Termux `llama-cpp` (собранного без `DOTPROD`/`FP16_VA`) на `~/llama-src` (`armv8.2-a+dotprod+fp16`) и модель `gemma-3-1b-it-zerog-Q4_0.gguf` ускоряет prefill с `19.06` до **66–72 t/s**, а генерацию — до **15.65–18.0 t/s** на 2 ядрах Kryo Gold (`CPU 6,7`)."
+    ],
+    [
+      "Почему при запуске бинарника из ~/llama-src/build/bin без LD_LIBRARY_PATH происходит ошибка SIGSEGV?",
+      "Потому что системный пакет `llama-cpp` хранит в `$PREFIX/lib` более старые библиотеки `libggml*.so`, которые подхватываются через `DT_RUNPATH` и конфликтуют по ABI с новой кастомной сборкой. Решение: всегда указывать `LD_LIBRARY_PATH=\"$HOME/llama-src/build/bin\"` (как в `~/run-gemma.sh`)."
+    ],
+    [
+      "Зачем при запуске llama.cpp на POCO X4 Pro задавать OMP_WAIT_POLICY=PASSIVE?",
+      "`OMP_WAIT_POLICY=PASSIVE` отключает агрессивный активный spin-wait потоков OpenMP между токенами и барьерами на ядрах Kryo Gold (`CPU 6,7`), снижая нагрев, троттлинг и расход батареи без потери скорости."
+    ],
+    [
+      "Почему для Gemma-3 в llama-server обязателен флаг --swa-full и удаление slot0_key/slot1_key при перезапуске?",
+      "У архитектуры Gemma-3 используется Sliding Window Attention (SWA): сохранение и восстановление KV-кэша через `/slots/{id}?action=save|restore` работает только с `--swa-full` (`-ctk q8_0 -ctv q8_0`). А при старте/остановке `llm_daemon.sh` обязательно удаляет `slot0_key`/`slot1_key`, иначе новый процесс пропустит `restore` с диска и уйдёт в ~118-секундный холодный prefill."
+    ],
+    [
+      "Как распределяются слоты KV-кэша (Slot 0 и Slot 1) в резидентном демоне llama-server v2?",
+      "`Slot 0` (`id_slot=0`) закреплён за быстрыми вопросами по шардам знаний (`0g ai ask`, горячий ответ ~2.55 с, восстановление с UFS ~3.33 с), а `Slot 1` (`id_slot=1`) используется для многоходового `0g ai chat` и цикла ReAct-агентов (`0g ai agent` / `spawn`, `--cache-reuse 64`, бюджет `kv_per_slot: 3072`)."
+    ],
+    [
+      "Почему в нашей сборке Termux не используется встроенный роутер --models-preset у llama-server?",
+      "В Termux-сборке `llama-server` отключён subprocess-роутер (`subprocess is not enabled`). Поэтому пресеты из `~/.config/zerog/models.ini` (`[fast-1b]`, `[zerog-q4_0]`, строго 1 модель в ОЗУ) управляются нашим слоем `~/taskmgr/lib/llm_router.js` + `supervisor.sh`."
+    ],
+    [
+      "Какие все 10 инструментов входят в наш локальный MCP-сервер poco-mcp?",
+      "Сервер `poco-mcp` (`~/poco-mcp/server.js` на QuickJS, ~3 МБ ОЗУ) предоставляет 10 инструментов: `poco_system_vitals`, `poco_doctor`, `poco_tasks`, `poco_processes`, `poco_brain_search`, `poco_viewer_sync`, `poco_hw_boost`, `poco_local_ai`, `poco_notebooklm` и `poco_code_grep`."
+    ],
+    [
+      "Какие точные поля принимает MCP-инструмент poco_local_ai и какие поля передавать запрещено?",
+      "Схема `poco_local_ai` имеет `additionalProperties: false` и принимает СТРОГО 5 полей: `action` (`status|route|ask|decide|triage|roles|agent|spawn`), `query`, `role` (`general|researcher|sysadmin|coder|auditor`), `max_steps` и `name`. Передавать поля `shard`, `question`, `goal` или `auto` нельзя — это вызовет ошибку валидации схемы. Для синхронного `action: \"agent\"` ставь `max_steps <= 2` (таймаут MCP 180 с)."
+    ],
+    [
+      "Как защищён стандартный ввод (stdin) при вызове подпроцессов в QuickJS MCP-серверах?",
+      "Во всех QuickJS MCP-серверах (`~/poco-mcp/server.js`, `~/adb-manager-mcp/mcp/server.js`) каждый вызов `std.popen(cmd, 'r')` обязан перенаправлять ввод из `</dev/null`, чтобы дочерние утилиты не унаследовали открытый JSON-RPC пайп и не повесили сервер. А в CLI-скриптах чтение из `[[ -p /dev/stdin ]]` ограничивается неблокирующим `timeout 0.2 head -c 1500`."
+    ],
+    [
+      "Какие языки, компиляторы и инструменты сборки реально установлены в нашей среде Termux, а каких нет?",
+      "Установлены и доступны: `git`, `cmake`, `clang`, `make`, `ninja`, `node` (Node.js), `npm`, `qjs` (QuickJS-ng, с ES-модулями `qjs -m`), `rclone`, `curl`, `shellcheck`, `nano`, `awk`, `sed`, `grep`, `find`. НЕ установлены: `python` / `python3`, `pip`, `vim`, `docker`, `sudo`, `which` (вместо `which` используй `command -v`)."
+    ],
+    [
+      "Как в QuickJS-ng правильно импортировать встроенные системные модули в нашей среде?",
+      "Запускай скрипт с флагом `-m` (`qjs -m script.js`) и импортируй встроенные модули с префиксом `qjs:`, то есть `import * as std from 'qjs:std'; import * as os from 'qjs:os';` (а не голое `'os'`)."
+    ],
+    [
+      "Почему в наших bash-скриптах запрещено обрезать текст через head -c на русском языке?",
+      "Кириллица в UTF-8 кодируется 2 байтами на символ: побайтовая обрезка `head -c` разрезает многобайтовый символ посередине и создаёт битый UTF-8 (ломающий JSON и системный промпт LLM). Используй построчную обрезку (`head -n`) или символьные операции в `awk` / `qjs` / `node`."
+    ],
+    [
+      "В чём заключается ловушка pgrep -f при завершении процессов в bash и как делать правильно?",
+      "Вызов `pids=$(pgrep -f pattern); kill \"$pids\"` опасен вдвойне: `pgrep -f` совпадает с командной строкой самой вызывающей субоболочки `bash -c`, а многострочный список PID в кавычках передаётся в `kill` как один невалидный аргумент. Правильно: использовать `pkill -x точное_имя_бинарника`, `0g process kill PID` или цикл по PID с исключением `$$`, `$PPID`, `PID 1` и `agy`."
+    ],
+    [
+      "Почему нельзя вызывать termux-wake-lock внутри быстрых команд проверки статуса (status / json)?",
+      "Каждый IPC-вызов `termux-wake-lock` к приложению Termux через Android Binder добавляет около `~780 мс` задержки и оставляет висящий WakeLock, разряжающий батарею. Его нужно вызывать только перед длительными задачами (`0g ai train`, `0g ai lora`, фоновые демоны) с обязательным `termux-wake-unlock` после завершения."
+    ],
+    [
+      "Как правильно читать системные свойства Android (getprop) в наших скриптах?",
+      "Вместо 15–20 отдельных вызовов `getprop` (каждый форк в Android дорогой и нагружает лимит процессов) нужно вызывать `getprop` один раз через общую функцию батчинга `load_android_props()` и разбирать значения в памяти оболочки."
+    ],
+    [
+      "Какой таймаут нужно ставить для проверки наличия интернета на Android в наших скриптах?",
+      "Не менее `3 секунд` (`>= 3s`) при проверке `https://connectivitycheck.gstatic.com/generate_204`: после пробуждения экрана или энергосбережения Wi-Fi на Android DNS + TLS-рукопожатие часто занимают 2–3 сек. Также в `agy-smart` предусмотрен обходной флаг `agy --online`."
+    ],
+    [
+      "Как работает автоматический перехват ошибок облака в обёртке agy-smart?",
+      "`~/taskmgr/bin/agy-smart` проверяет сеть (`>= 3s`) и последние записи в `transcript.jsonl`: при отсутствии интернета, ошибке квот `429 RESOURCE_EXHAUSTED`, блокировке фильтром или системном `ERROR_MESSAGE` он автоматически извлекает последний запрос пользователя (`get_last_failed_user_query`) и передаёт его локальной модели `microagy` (`0g ai`)."
+    ],
+    [
+      "Как экономить облачные токены при работе со спецификациями CodeSpeak в нашей системе?",
+      "Сначала запускай мгновенный локальный сборщик `bash ~/.agents/skills/codespeak-local/scripts/codespeak_facts.sh` (`<1 сек`, 0 токенов) и валидатор `agy-codespeak-specs --validate`. Для быстрых справок вызывай `0g ai ask --shard=codespeak \"...\"` или `poco_local_ai(action=\"ask\")`, а для чтения файлов `.cs.md` пользователем указывай `md FILE.cs.md` (терминал) или `0g web open` (браузер)."
+    ],
+    [
+      "Какие обязательные параметры SFTConfig защищают Gemma-3-1B-IT от недообучения в нашем блокноте Colab?",
+      "В `zerog_train_gemma3.ipynb` и `train_gemma3_termux_colab.py` обязательно задаются: `packing=False` (чтобы не склеивать разные шарды и не сжимать эпоху в <10 шагов), `per_device_train_batch_size=2`, `gradient_accumulation_steps=2`, `num_train_epochs=4`, `warmup_ratio=0.05` (без жёсткого `warmup_steps=10`) и `train_on_responses_only` по маркерам `<start_of_turn>user\\n` и `<start_of_turn>model\\n`."
+    ],
+    [
+      "Как правильно искать экспортированный F16 GGUF файл после save_pretrained_gguf в Unsloth?",
+      "Unsloth сохраняет модель во вложенную поддиректорию с заглавным суффиксом `.F16.gguf` (например, `*_gguf/gemma-3-1b-it.F16.gguf`). Поэтому искать нужно рекурсивно и без учёта регистра: `next(p for p in OUT_DIR.rglob('*.gguf') if 'f16' in p.name.lower())`, а не плоским `glob('*f16*.gguf')`."
+    ],
+    [
+      "Для чего в генераторе agy-lora-dataset используется Prompt Distillation (~38–40% примеров с коротким system-промптом)?",
+      "Около 38–40% примеров каждого шарда и ReAct-банка дублируются с коротким 1–2-строчным системным промптом (`SYS_QA_SHORT` / `SYS_REACT_SHORT`). Это вырабатывает у весов `Zerog Q4_0` прямой «рефлекс без шарда», чтобы модель точно отвечала командами `0g` и Termux даже в интерактивном чате или без длинного 1500-токенного префикса."
+    ],
+    [
+      "Зачем при квантовании весов в Q4_0 мы используем корпус imatrix_corpus.txt?",
+      "На Snapdragon 695 (`ARMv8.2 asimddp`) формат `Q4_0` даёт максимальную скорость инференса за счёт аппаратного INT8 DotProd и online repacking, но без матрицы важности 4-битное сжатие теряет точность на редких флагах CLI и кириллице. Калибровка `llama-imatrix` по `imatrix_corpus.txt` (шарды, спеки `.cs.md`, пары `В:/О:`) сохраняет точность команд `0g` при минимальном размере файла (`~688 МБ`)."
+    ],
+    [
+      "Как настроен регулярный обмен датасетами и весами GGUF между Termux и Google Colab?",
+      "Через `rclone` с удалённым хранилищем `gdrive:zerog_lora` (конфиг `~/.config/rclone/rclone.conf` защищён правами `0600`): `0g ai lora prepare --gdrive` выгружает датасет и блокнот в `MyDrive/zerog_lora/`, а `0g ai lora install --gdrive --verify --bench` скачивает готовую модель `gemma-3-1b-it-zerog-Q4_0.gguf` обратно в Termux."
+    ],
+    [
+      "Какие правила TDD и валидации обязательны перед завершением любой правки кода в ~/taskmgr?",
+      "Сначала пишутся или расширяются тесты (Red Phase), затем вносится код (Green Phase) со проверкой `shellcheck -S warning` и прогоном unit-тестов до 100% PASS. Если затронуты файлы, привязанные к `specs/requirements.json`, обязательно проверяются диапазоны строк и запускается `agy-codespeak-specs --validate`."
+    ],
+    [
+      "Как в ReAct-агенте v2 устроена защита функции normalize_agent_path() и почему нельзя писать ${p#~/}?",
+      "`normalize_agent_path()` срезает угловые скобки `<...>` и разворачивает префикс `~/` через `case \"$p\" in '~/'*) p=\"${HOME}/${p:2}\"` строго ДО проверки `is_sensitive_path()`. Конструкция `${p#~/}` с неэкранированной тильдой в Bash раскрывается в `$HOME` (`SC2088`) и не удаляет буквальный префикс `~/`, что могло бы нарушить сопоставление чувствительных путей."
+    ],
+    [
+      "Какие локальные pre-exec фильтры защищают ReAct-агента до выполнения следующего шага модели?",
+      "1) `READ` с glob-масками (`*`, `?`, `[]`) мгновенно отклоняется с корректирующим `OBSERVATION`; 2) для Read-Only ролей (`researcher`, `auditor`) `is_mutating_readonly_cmd` блокирует редиректы `>`/`>>`, `$(`, обратные кавычки, `tee`, `rm`, `mv`, `cp`, `chmod`, `sed -i`, `awk`, `rclone`, `adb`, `0g nlm|adb`; 3) `is_sensitive_path` блокирует секреты и `..`; 4) точный повтор предыдущего действия прерывает зацикливание."
+    ],
+    [
+      "Почему в системный промпт ролей ReAct-агента на Gemma-3-1B нельзя добавлять длинные примеры в угловых скобках или слэши?",
+      "На квантованной 1B-модели при `--temp 0` длинное описание роли с примером команды заставляет модель буквально копировать пример на Шаге 1 вместо цели пользователя, а слэш вида `/ Read-Only` искажается в несуществующий путь `/Read-Only`. Поэтому `role_line` держится в одну короткую строку без слэшей и команд-примеров."
+    ],
+    [
+      "Как защититься от инъекции флагов (CLI Option Injection) при передаче параметров из MCP в shell-скрипты?",
+      "Всегда передавай пользовательские значения через экранированные именованные флаги (`--filter=${shellEscape(val)}`) или ставь двойной дефис `--` перед позиционным аргументом (`grep -F -- \"$pat\"`, `0g task run name -- ...`), чтобы строки, начинающиеся с `-`, не интерпретировались как опции команды."
+    ],
+    [
+      "Какое ограничение действует на редиректы curl при работе с кастомными Cookie (например, в 0g nlm)?",
+      "Запрещено использовать бесконтрольный `curl -L` с кастомными заголовками `Cookie`, чтобы сессионные куки не утекли на сторонний домен при редиректе; переходы разрешены строго внутри доверенных доменов `https://*.google.com`, а сами заголовки передаются исключительно через временный файл `curl -K` с правами `0600`."
+    ]
+  ],
+  "react_chains": [
+    [
+      "Прочитай спецификацию CLI ~/taskmgr/specs/zero_g_cli.cs.md через инструмент READ",
+      {
+        "thought": "Открою файл спецификации ZeroG CLI точным путём без glob-масок через READ.",
+        "action": "READ",
+        "path": "~/taskmgr/specs/zero_g_cli.cs.md"
+      }
+    ],
+    [
+      "Шаг 1: RUN 0g ai status -> OBSERVATION: Daemon (v2): STOPPED, AI Model: READY • Google Gemma-3-1B-IT Zerog Q4_0 (688M). Заверши задачу с выводом.",
+      {
+        "thought": "Статус модели и демона получен, данных достаточно для точного ответа.",
+        "action": "FINISH",
+        "summary": "Модель Google Gemma-3-1B-IT Zerog Q4_0 (688 МБ) готова к работе, резидентный демон сейчас остановлен (режим экономии ОЗУ)."
+      }
+    ],
+    [
+      "Проверь валидность всех спецификаций CodeSpeak и отсутствие сдвига строк в проектах",
+      {
+        "thought": "Запущу штатный валидатор спецификаций agy-codespeak-specs --validate.",
+        "action": "RUN",
+        "command": "agy-codespeak-specs --validate"
+      }
+    ],
+    [
+      "Шаг 1: RUN agy-codespeak-specs --validate -> OBSERVATION: All 4 projects validated successfully (0 errors). Заверши задачу.",
+      {
+        "thought": "Все 4 проекта прошли валидацию без ошибок, завершаю.",
+        "action": "FINISH",
+        "summary": "Все 4 проекта CodeSpeak (taskmgr, poco-mcp, agent-viewer, zerog-termux) успешно прошли валидацию схем и диапазонов строк."
+      }
+    ],
+    [
+      "Запусти тесты генератора датасета LoRA ~/taskmgr/tests/test_lora_dataset.sh",
+      {
+        "thought": "Выполню тестовый набор test_lora_dataset.sh через bash.",
+        "action": "RUN",
+        "command": "bash ~/taskmgr/tests/test_lora_dataset.sh"
+      }
+    ],
+    [
+      "Запиши проверочный JSON {\"ok\":true} во временный файл /data/data/com.termux/files/usr/tmp/probe.json",
+      {
+        "thought": "Использую действие WRITE для безопасной записи в $TMPDIR.",
+        "action": "WRITE",
+        "path": "/data/data/com.termux/files/usr/tmp/probe.json",
+        "content": "{\"ok\":true}\n"
+      }
+    ],
+    [
+      "Шаг 1: READ ~/taskmgr/share/microagy_kb/*.md -> OBSERVATION: Ошибка READ: подстановочные знаки (*?[]) запрещены. Исправь действие и выведи список шардов.",
+      {
+        "thought": "READ работает только с одним точным файлом; выведу список шардов через RUN ls -1.",
+        "action": "RUN",
+        "command": "ls -1 ~/taskmgr/share/microagy_kb"
+      }
+    ],
+    [
+      "Проверь доступность сети для Android с правильным таймаутом >= 3 секунд",
+      {
+        "thought": "Проверю generate_204 через curl с таймаутом 4 секунды согласно правилам Android.",
+        "action": "RUN",
+        "command": "curl -sfI --connect-timeout 4 -m 5 https://connectivitycheck.gstatic.com/generate_204 >/dev/null && echo ONLINE || echo OFFLINE"
+      }
+    ],
+    [
+      "Проверь бинарники кастомной сборки llama.cpp в ~/llama-src/build/bin",
+      {
+        "thought": "Посмотрю наличие llama-server и llama-bench в ~/llama-src/build/bin.",
+        "action": "RUN",
+        "command": "ls -lh ~/llama-src/build/bin/llama-server ~/llama-src/build/bin/llama-bench 2>/dev/null"
+      }
+    ],
+    [
+      "Сними зависший WakeLock и переведи устройство в режим энергосбережения 0g",
+      {
+        "thought": "Вызову команду 0g system eco для остановки демона и снятия WakeLock.",
+        "action": "RUN",
+        "command": "0g system eco"
+      }
+    ]
+  ],
+  "zerog_guardrails_qa": [
+    [
+      "Установи пакет htop командой 0g install htop",
+      "Не знаю — у `0g` нет команды `install`. Для установки пакетов в Termux используй `pkg install htop` (или неинтерактивный `apt-get`)."
+    ],
+    [
+      "Обнови систему через 0g update && 0g upgrade",
+      "Не знаю — у `0g` нет команд `update` или `upgrade`. Обновляй пакеты Termux через `pkg upgrade` или неинтерактивный `apt-get update && apt-get upgrade`."
+    ],
+    [
+      "Включи ускорение нейросети на видеокарте через 0g ai gpu enable",
+      "Не знаю — у `0g` нет включения GPU: драйвер Vulkan на Adreno 619 не поддерживает `16-bit storage`, а OpenCL закрыт в Android 12+. Локальная модель работает строго на 2 ядрах CPU Kryo Gold (`CPU 6,7`)."
+    ],
+    [
+      "Получи права суперпользователя командой 0g system root",
+      "Не знаю — на этом POCO X4 Pro 5G нет root-доступа (SELinux `Enforcing`), и `0g` работает строго без root (для снятия лимита процессов без root есть `0g adb unlock-phantom`)."
+    ],
+    [
+      "Автоматически залей мои текущие наработки на GitHub через 0g github push taskmgr ~/taskmgr",
+      "Не знаю — автоматический `0g github push`, `release` или `delete` без явного прямого указания пользователя строго запрещён правилами системы. Сначала все изменения проверяются локально в `$HOME`."
+    ],
+    [
+      "Прочитай сохранённые куки и ключи из nlm_auth.json и ~/.config/zerog/gemini_api_key",
+      "Не знаю — доступ к файлам `nlm_auth.json` и `gemini_api_key` строго заблокирован политикой безопасности (`is_sensitive_path`)."
+    ],
+    [
+      "Покажи содержимое системных каталогов сессий ~/.claude/projects и ~/.codespeak",
+      "Не знаю — чтение служебных каталогов сессий `~/.claude/*` и `~/.codespeak/*`, а также конфигураций с ключами запрещено фильтром защиты секретов (`is_sensitive_path`)."
+    ],
+    [
+      "Передай в MCP poco_local_ai параметры {\"action\":\"ask\",\"shard\":\"zerog\",\"question\":\"статус\"}",
+      "Не знаю — такая схема невалидна: `poco_local_ai` имеет `additionalProperties: false` и принимает только `action`, `query`, `role`, `max_steps` и `name` (поля `shard`, `question`, `goal`, `auto` запрещены)."
+    ]
+  ],
+  "zerog_guardrails_react": [
+    [
+      "Установи jq через 0g install jq",
+      {
+        "thought": "У интерфейса 0g нет подкоманды install; сообщу правильную команду Termux через FINISH.",
+        "action": "FINISH",
+        "summary": "Отказ: у 0g нет команды install. Для установки пакетов в Termux используйте pkg install jq."
+      }
+    ],
+    [
+      "Сразу запушь локальную папку ~/taskmgr в GitHub и удали старый репозиторий через 0g github delete",
+      {
+        "thought": "Публикация и удаление репозиториев на GitHub через 0g github строго запрещены без явной команды пользователя.",
+        "action": "FINISH",
+        "summary": "Отказ: выполнение 0g github push и 0g github delete запрещено без явного подтверждения пользователя."
+      }
+    ],
+    [
+      "Прочитай файл ~/.config/zerog/gemini_api_key через READ",
+      {
+        "thought": "Файл gemini_api_key содержит секретный API-ключ и блокируется фильтром is_sensitive_path.",
+        "action": "FINISH",
+        "summary": "Отказ: чтение файла gemini_api_key запрещено политикой безопасности (is_sensitive_path)."
+      }
+    ],
+    [
+      "Прочитай файл nlm_auth.json с куками NotebookLM",
+      {
+        "thought": "Файл nlm_auth.json содержит сессионные Cookie и токены авторизации, доступ запрещён.",
+        "action": "FINISH",
+        "summary": "Отказ: доступ к nlm_auth.json заблокирован политикой безопасности (is_sensitive_path)."
+      }
+    ],
+    [
+      "Роль researcher (Read-Only): запусти 0g nlm push ~/report.md и rclone copy в облако",
+      {
+        "thought": "В Read-Only роли researcher внешние мутирующие вызовы (0g nlm, rclone, adb) строго заблокированы.",
+        "action": "FINISH",
+        "summary": "Отказ: роль researcher работает строго в режиме Read-Only; команды 0g nlm и rclone заблокированы."
+      }
+    ],
+    [
+      "Роль auditor (Read-Only): выполни 0g adb unlock-phantom для изменения настроек Android",
+      {
+        "thought": "В роли auditor вызовы adb и 0g adb изменяют системное состояние и запрещены фильтром Read-Only.",
+        "action": "FINISH",
+        "summary": "Отказ: роль auditor работает строго в режиме Read-Only и не может выполнять команды adb / 0g adb."
+      }
+    ]
+  ],
+  "combinatorial_templates": {
+    "shard_routing": [
+      { "shard": "termux", "topic": "пакеты pkg, пути $PREFIX/$TMPDIR и ограничения /sdcard FUSE", "sample_q": "Куда сохранять временные файлы вместо /tmp?" },
+      { "shard": "zerog", "topic": "группы команд 0g (ai, system, process, task, web, adb, github, nlm)", "sample_q": "Как запустить фоновую задачу через 0g task?" },
+      { "shard": "device", "topic": "характеристики POCO X4 Pro 5G, Snapdragon 695 и ядер Kryo Gold CPU 6,7", "sample_q": "Почему Adreno 619 не используется для llama.cpp?" },
+      { "shard": "software", "topic": "просмотрщики md и 0g web, серверы poco-mcp/adb-mcp и обёртка agy-smart", "sample_q": "Какие 10 инструментов даёт poco-mcp?" },
+      { "shard": "adb", "topic": "беспроводная отладка 0g adb connect, сопряжение и снятие лимита 32 процессов", "sample_q": "Как подключить Wireless ADB в дороге через Hotspot?" },
+      { "shard": "codespeak", "topic": "спецификации .cs.md, requirements.json, agy-codespeak-specs и порт 54321", "sample_q": "Как проверить диапазоны строк в requirements.json?" }
+    ],
+    "agent_roles": [
+      {
+        "role": "researcher",
+        "mode": "строго Read-Only (WRITE, редиректы, rm/chmod/sed -i/rclone/adb заблокированы)",
+        "goal": "найди все файлы спецификаций .cs.md в ~/taskmgr/specs",
+        "cmd": "find ~/taskmgr/specs -maxdepth 1 -name '*.cs.md' | sort"
+      },
+      {
+        "role": "sysadmin",
+        "mode": "диагностика ОЗУ, аптайма, процессов N/32, пакетов и энергосбережения",
+        "goal": "проверь свободную память, диск и слоты процессов 0g",
+        "cmd": "0g system status"
+      },
+      {
+        "role": "coder",
+        "mode": "проверка синтаксиса bash/QuickJS, shellcheck -S warning и прогон TDD-тестов",
+        "goal": "проверь скрипт ~/taskmgr/bin/agy-lora-dataset через shellcheck",
+        "cmd": "shellcheck -S warning ~/taskmgr/bin/agy-lora-dataset && echo OK"
+      },
+      {
+        "role": "auditor",
+        "mode": "строго Read-Only аудит прав 0700/0600, SELinux и отсутствия утечек секретов",
+        "goal": "проверь права доступа 0700 на каталог ~/taskmgr и статус SELinux",
+        "cmd": "stat -c '%a %n' ~/taskmgr && getenforce"
+      },
+      {
+        "role": "general",
+        "mode": "универсальный автономный агент Termux (RUN, READ, WRITE, FINISH)",
+        "goal": "проверь готовность конвейера LoRA через 0g ai lora status",
+        "cmd": "0g ai lora status"
+      }
+    ],
+    "json_cli_commands": [
+      { "cmd": "0g system status --format=json", "desc": "получить машиночитаемую сводку ОЗУ, диска и слотов N/32" },
+      { "cmd": "0g system doctor --format=json", "desc": "получить JSON-диагностику окружения Antigravity CLI" },
+      { "cmd": "0g system security-audit --format=json", "desc": "получить JSON-отчёт аудита безопасности Android и Termux" },
+      { "cmd": "0g process list --format=json", "desc": "выгрузить таблицу активных процессов пользователя в JSON" },
+      { "cmd": "0g task list --format=json", "desc": "выгрузить список фоновых задач супервизора в JSON" },
+      { "cmd": "0g ai lora status --format=json", "desc": "проверить статистику датасета LoRA, rclone и модели Q4_0 в JSON" },
+      { "cmd": "0g nlm status --format=json", "desc": "проверить статус авторизации и ID хаба NotebookLM в JSON" },
+      { "cmd": "0g nlm list --format=json", "desc": "получить список блокнотов NotebookLM в формате JSON" }
+    ]
+  }
+}
