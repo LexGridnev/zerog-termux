@@ -1,0 +1,220 @@
+{
+  "project": "/data/data/com.termux/files/home/zerog-termux",
+  "generatedBy": "agy-codespeak-specs (CodeSpeak Helper v0.3.4 API + verified source mapping)",
+  "helperMetrics": {
+    "sessionCount": 3,
+    "messageCount": 45,
+    "userMessageCount": 12,
+    "outputTokens": 50,
+    "editCallCount": 18,
+    "vibenessPercent": 7,
+    "vibedFileCount": 2,
+    "totalFileCount": 28,
+    "topWords": [
+      { "word": "review", "count": 1 },
+      { "word": "codespeak", "count": 1 }
+    ]
+  },
+  "requirements": [
+    {
+      "id": "zg-01-sha256-cdn",
+      "specFile": "specs/main.cs.md",
+      "category": "security",
+      "statement": "The installer shall verify downloaded offline frontend libraries against pinned SHA-256 digests and abort on mismatch",
+      "slots": {
+        "scope": "the installer",
+        "preconditions": [],
+        "verb": "verify",
+        "object": "downloaded offline frontend libraries against pinned SHA-256 digests",
+        "modifiers": ["and abort on mismatch"]
+      },
+      "quote": "проверь безопастность внтмательнее",
+      "source": {
+        "sessionId": "05266c8b-82d2-47b9-8fd8-907535f893ca-zerog-termux",
+        "author": "user"
+      },
+      "code": [
+        { "file": "install.sh", "lines": [97, 112] },
+        { "file": "tests/test_zerog_distro.sh", "lines": [121, 121] }
+      ]
+    },
+    {
+      "id": "zg-02-codespeak-parity",
+      "specFile": "specs/main.cs.md",
+      "category": "functional",
+      "statement": "The distribution installer and tests shall deploy agy-codespeak-export and wire CodeSpeak offline fallback into Agent Viewer",
+      "slots": {
+        "scope": "the distribution installer and tests",
+        "preconditions": [],
+        "verb": "deploy",
+        "object": "agy-codespeak-export and wire CodeSpeak offline fallback into Agent Viewer",
+        "modifiers": []
+      },
+      "quote": "review всего в прторитете иньеграция codespeak",
+      "source": {
+        "sessionId": "2e5545a3-d6d1-4251-9606-910480fa495c-zerog-termux",
+        "author": "user"
+      },
+      "code": [
+        { "file": "install.sh", "lines": [45, 95] },
+        { "file": "tests/test_zerog_distro.sh", "lines": [123, 128] }
+      ]
+    },
+    {
+      "id": "zg-03-oem-probe",
+      "specFile": "specs/main.cs.md",
+      "category": "hardware",
+      "statement": "The device probe script shall detect Android OEM skin, memory size, and Phantom Process limit in text or JSON format",
+      "slots": {
+        "scope": "the device probe script",
+        "preconditions": [],
+        "verb": "detect",
+        "object": "Android OEM skin, memory size, and Phantom Process limit",
+        "modifiers": ["in text or JSON format"]
+      },
+      "quote": "найди все баги",
+      "source": {
+        "sessionId": "05266c8b-82d2-47b9-8fd8-907535f893ca-zerog-termux",
+        "author": "user"
+      },
+      "code": [
+        { "file": "core/device-probe.sh", "lines": [1, 63] }
+      ]
+    },
+    {
+      "id": "zg-04-viewer-hardening-checks",
+      "specFile": "specs/main.cs.md",
+      "category": "testing",
+      "statement": "The distribution test suite shall fail if broad symlinks or missing XSS/path-traversal guards are detected in viewer assets",
+      "slots": {
+        "scope": "the distribution test suite",
+        "preconditions": [],
+        "trigger": "broad symlinks or missing XSS/path-traversal guards are detected in viewer assets",
+        "verb": "fail",
+        "object": "the verification check",
+        "modifiers": []
+      },
+      "quote": "да",
+      "source": {
+        "sessionId": "05266c8b-82d2-47b9-8fd8-907535f893ca-zerog-termux",
+        "author": "user"
+      },
+      "code": [
+        { "file": "tests/test_zerog_distro.sh", "lines": [114, 127] }
+      ]
+    },
+    {
+      "id": "zg-05-unified-sensitive-guard",
+      "specFile": "specs/security_distribution.cs.md",
+      "category": "security",
+      "statement": "The ZeroG distribution shall enforce a shared symlink-resolving is_sensitive_path guard across 0g web open and microagy sandboxes plus Read-Only subshell/interpreter blocks",
+      "slots": {
+        "scope": "the ZeroG distribution",
+        "preconditions": [],
+        "verb": "enforce",
+        "object": "a shared symlink-resolving is_sensitive_path guard across 0g web open and microagy sandboxes",
+        "modifiers": ["plus Read-Only subshell and interpreter blocks"]
+      },
+      "quote": "все кроме pfx",
+      "source": {
+        "sessionId": "0d132d1d-84f1-4533-ba2d-a8a832c24683-zerog-termux",
+        "author": "user"
+      },
+      "code": [
+        { "file": "lib/phone_sec.sh", "lines": [267, 306] },
+        { "file": "bin/tm", "lines": [109, 130] },
+        { "file": "bin/microagy", "lines": [325, 361] }
+      ]
+    },
+    {
+      "id": "zg-06-mcp-option-safety",
+      "specFile": "specs/security_distribution.cs.md",
+      "category": "security",
+      "statement": "The bundled poco-mcp server shall validate task names via isValidTaskName, isolate child stdin with /dev/null, and pass double-dash terminators before user CLI arguments",
+      "slots": {
+        "scope": "the bundled poco-mcp server",
+        "preconditions": [],
+        "verb": "validate",
+        "object": "task names via isValidTaskName, isolate child stdin with /dev/null, and pass double-dash terminators before user CLI arguments",
+        "modifiers": []
+      },
+      "quote": "все кроме pfx",
+      "source": {
+        "sessionId": "0d132d1d-84f1-4533-ba2d-a8a832c24683-zerog-termux",
+        "author": "user"
+      },
+      "code": [
+        { "file": "mcp/server.js", "lines": [6, 22] },
+        { "file": "mcp/server.js", "lines": [215, 234] },
+        { "file": "mcp/server.js", "lines": [306, 338] }
+      ]
+    },
+    {
+      "id": "zg-07-gh-symlink-safety",
+      "specFile": "specs/security_distribution.cs.md",
+      "category": "security",
+      "statement": "The zero-git GitHub client shall resolve symlinks in isSensitivePath across single-file push, directory push, and release @filepath while protecting curl headers with mode 0600",
+      "slots": {
+        "scope": "the zero-git GitHub client",
+        "preconditions": [],
+        "verb": "resolve",
+        "object": "symlinks in isSensitivePath across single-file push, directory push, and release @filepath",
+        "modifiers": ["while protecting curl headers with mode 0600"]
+      },
+      "quote": "проверь что мы тут наворотили , оцени",
+      "source": {
+        "sessionId": "0d132d1d-84f1-4533-ba2d-a8a832c24683-zerog-termux",
+        "author": "user"
+      },
+      "code": [
+        { "file": "lib/gh_client.js", "lines": [13, 55] },
+        { "file": "lib/gh_client.js", "lines": [71, 130] }
+      ]
+    },
+    {
+      "id": "zg-08-low-fork-telemetry",
+      "specFile": "specs/security_distribution.cs.md",
+      "category": "performance",
+      "statement": "The distribution telemetry stack shall batch Android properties via load_android_props, avoid WakeLock IPC in read-only agy-doctor status/json, and run single-pass ps in procinfo.sh",
+      "slots": {
+        "scope": "the distribution telemetry stack",
+        "preconditions": [],
+        "verb": "batch",
+        "object": "Android properties via load_android_props, avoid WakeLock IPC in read-only agy-doctor status/json, and run single-pass ps in procinfo.sh",
+        "modifiers": []
+      },
+      "quote": "ускорение , редуцирование с тем же функционалом , уборкаьповторений и дублирующих",
+      "source": {
+        "sessionId": "0d132d1d-84f1-4533-ba2d-a8a832c24683-zerog-termux",
+        "author": "user"
+      },
+      "code": [
+        { "file": "lib/phone_sec.sh", "lines": [11, 24] },
+        { "file": "bin/agy-doctor", "lines": [150, 170] },
+        { "file": "lib/procinfo.sh", "lines": [22, 60] }
+      ]
+    },
+    {
+      "id": "zg-09-local-llm-v2-distro",
+      "specFile": "specs/local_llm_v2.cs.md",
+      "category": "performance",
+      "statement": "The distribution shall package the resident llama-server UDS daemon and validated models.ini preset router for Kryo Gold local inference",
+      "slots": {
+        "scope": "the distribution",
+        "preconditions": [],
+        "verb": "package",
+        "object": "the resident llama-server UDS daemon and validated models.ini preset router",
+        "modifiers": ["for Kryo Gold local inference"]
+      },
+      "quote": "blueprint для проэкта локальной llm",
+      "source": {
+        "sessionId": "5726ded9-d669-45d9-a224-cd4c086c3fcf-zerog-termux",
+        "author": "user"
+      },
+      "code": [
+        { "file": "lib/llm_daemon.sh", "lines": [84, 305] },
+        { "file": "lib/llm_router.js", "lines": [1, 165] }
+      ]
+    }
+  ]
+}
