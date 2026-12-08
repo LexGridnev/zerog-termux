@@ -1,0 +1,40 @@
+# ZeroG Interactive Shell Ergonomics (Zero-Fork Portrait Prompt)
+case $- in
+  *i*)
+    if [[ -t 1 ]] && [[ "${TERM:-dumb}" != "dumb" ]]; then
+      HISTCONTROL=ignoreboth:erasedups
+      HISTSIZE=5000
+      HISTFILESIZE=10000
+      shopt -s histappend checkwinsize
+
+      _zerog_prompt_cmd() {
+        local ec=$?
+        local short_pwd="${PWD/#$HOME/\~}"
+        if (( ${#short_pwd} > 32 )); then
+          short_pwd="...${short_pwd: -29}"
+        fi
+
+        local c_rst='\[\033[0m\]'
+        local c_dim='\[\033[90m\]'
+        local c_blue='\[\033[34m\]'
+        local c_cyan='\[\033[36m\]'
+        local c_ok='\[\033[32m\]'
+        local c_err='\[\033[31m\]'
+
+        local status_seg="${c_ok}●${c_rst}"
+        if (( ec != 0 )); then
+          status_seg="${c_err}✗ ${ec}${c_rst}"
+        fi
+
+        PS1="\n${c_dim}╭─${c_rst} [${status_seg}] ${c_cyan}0g${c_rst} ${c_blue}${short_pwd}${c_rst}\n${c_dim}╰─${c_blue}❯${c_rst} "
+      }
+
+      PROMPT_COMMAND="_zerog_prompt_cmd"
+
+      if [[ -z "${ZEROG_BANNER_SHOWN:-}" ]]; then
+        ZEROG_BANNER_SHOWN=1
+        printf "\033[1;36m⚡ ZeroG v2.0\033[0m \033[90m•\033[0m \033[32magy\033[0m (AI) \033[90m•\033[0m \033[34m0g\033[0m (CLI) \033[90m•\033[0m \033[35mmd\033[0m (Docs)\n"
+      fi
+    fi
+    ;;
+esac
