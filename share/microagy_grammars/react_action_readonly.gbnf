@@ -1,0 +1,12 @@
+root       ::= "{" ws "\"thought\":" ws tstr "," ws actionbody ws "}"
+actionbody ::= runact | readact | finishact
+runact     ::= "\"action\":" ws "\"RUN\"," ws "\"command\":" ws cmdstr
+readact    ::= "\"action\":" ws "\"READ\"," ws "\"path\":" ws pathstr
+finishact  ::= "\"action\":" ws "\"FINISH\"," ws "\"summary\":" ws sumstr
+tstr       ::= "\"" char{1,120} "\""
+cmdstr     ::= "\"" cmdchar{2,120} "\""
+cmdchar    ::= [^"|;&><`$'\\\r\n\x7F\x00-\x1F]
+pathstr    ::= "\"" cmdchar{1,160} "\""
+sumstr     ::= "\"" char{1,200} "\""
+char       ::= [^"\\\x7F\x00-\x1F] | "\\" (["\\/bfnrt] | "u" [0-9a-fA-F]{4})
+ws         ::= [ \t\n]*
