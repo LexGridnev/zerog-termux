@@ -1,0 +1,11 @@
+# ZeroG Readline Configuration (~/.inputrc)
+set completion-ignore-case on
+set completion-map-case on
+set show-all-if-ambiguous on
+set colored-stats on
+set mark-symlinked-directories on
+set bell-style none
+
+# Prefix history search with Up/Down arrows
+"\e[A": history-search-backward
+"\e[B": history-search-forward
