@@ -1,0 +1,444 @@
+#!/data/data/com.termux/files/usr/bin/bash
+#
+# Автоматизация полного цикла дообучения LoRA + imatrix Q4_0 для локальной модели ZeroG:
+#   prepare — сборка датасета, проверка на утечки секретов и синхронизация в /sdcard/Download/lora_kit/
+#   install — проверка GGUF, остановка демона, установка модели (0600), пресет [zerog-q4_0], тест/бенчмарк
+#   status  — сводка состояния датасета, комплекта Colab и установленной модели
+# Соответствует Google Shell Style Guide.
+set -euo pipefail
+
+readonly DEFAULT_KB_DIR="${HOME}/taskmgr/share/microagy_kb"
+readonly DEFAULT_CLAUDE_DIR="${HOME}/.claude/projects"
+readonly DEFAULT_KIT_DIR="${HOME}/taskmgr/share/lora_kit"
+readonly DEFAULT_DOWNLOAD_KIT_DIR="/sdcard/Download/lora_kit"
+readonly DEFAULT_DOWNLOAD_ROOT="/sdcard/Download"
+readonly DEFAULT_MODELS_DIR="${HOME}/.local/share/microagy"
+readonly DEFAULT_MODELS_INI="${HOME}/.config/zerog/models.ini"
+readonly MODEL_FILENAME="gemma-3-1b-it-zerog-Q4_0.gguf"
+readonly COLAB_URL="https://colab.research.google.com"
+readonly DEFAULT_RCLONE_REMOTE="gdrive:zerog_lora"
+readonly DEFAULT_MIN_SIZE_BYTES=100000000
+
+#######################################
+# Выводит сообщение об ошибке в stderr.
+# Arguments:
+#   $* - Текст ошибки
+#######################################
+err() {
+  echo "ERROR: $*" >&2
+}
+
+#######################################
+# Выводит справку по использованию 0g ai lora / agy-lora-workflow.
+#######################################
+show_help() {
+  cat << 'EOF'
+Использование: 0g ai lora COMMAND [--flag=VALUE]
+
+Автоматизация цикла дообучения локальной модели Google Gemma-3-1B-IT (LoRA + imatrix Q4_0):
+
+Команды:
+  prepare [--gdrive] [--open]         Собрать чистый датасет + imatrix, проверить секреты,
+          [--skip-export]             синхронизировать в /sdcard/Download/lora_kit/ и Google Drive
+  install [--gdrive] [--file=PATH]    Найти (или скачать из Google Drive) и проверить GGUF,
+          [--verify] [--bench]        остановить демон, установить модель (0600) и пресет [zerog-q4_0]
+  status  [--format=text|json]        Показать статус датасета, комплекта Colab, rclone и модели
+
+Флаги:
+  --gdrive                            Синхронизировать с Google Drive через rclone (по умолчанию: gdrive:zerog_lora)
+  --remote=REMOTE:DIR                 Задать свой путь rclone (например, mydrive:zerog_lora)
+  --open                              После prepare открыть Google Colab в браузере Android
+  --skip-export                       Не запускать agy-codespeak-export перед сборкой датасета
+  --file=PATH                         Явный путь к скачанному файлу .gguf для install
+  --verify                            После install выполнить дымовой тест 0g ai ask --model=zerog-q4_0
+  --bench                             После install выполнить llama-bench на ядрах Kryo Gold (CPU 6,7)
+  --format=text|json                  Формат вывода для status (по умолчанию: text)
+  -h, --help                          Показать эту справку
+EOF
+}
+
+#######################################
+# Проверяет файлы датасета на отсутствие утечек секретов и токенов.
+# Arguments:
+#   $@ - Пути к файлам для проверки
+# Returns:
+#   0 если утечек нет, 1 если найден секрет
+#######################################
+scan_secrets() {
+  local pattern='(github_pat_|gh[pousr]_[A-Za-z0-9_]{16,}|AIza[0-9A-Za-z_-]{20,}|sk-[A-Za-z0-9_-]{20,}|ya29\.[0-9A-Za-z_-]{15,}|-----BEGIN [A-Z ]*PRIVATE KEY-----)'
+  if grep -Eq -- "${pattern}" "$@"; then
+    err "Обнаружена потенциальная утечка секрета в файлах датасета! Синхронизация отменена."
+    return 1
+  fi
+  return 0
+}
+
+#######################################
+# Проверяет, что файл начинается с магического заголовка GGUF (4 байта).
+# Arguments:
+#   $1 - Путь к файлу
+# Returns:
+#   0 если заголовок GGUF валиден, 1 иначе
+#######################################
+verify_gguf_header() {
+  local file_path="$1"
+  local magic
+  magic="$(head -c 4 -- "${file_path}" 2>/dev/null | tr -cd 'A-Z' || true)"
+  [[ "${magic}" == "GGUF" ]]
+}
+
+#######################################
+# Гарантирует наличие пресета [zerog-q4_0] в models.ini.
+# Arguments:
+#   $1 - Путь к models.ini
+#   $2 - Полный путь к установленной модели .gguf
+#######################################
+ensure_model_preset() {
+  local ini_path="$1"
+  local model_path="$2"
+  local ini_dir
+  ini_dir="$(dirname -- "${ini_path}")"
+  mkdir -p -- "${ini_dir}"
+  chmod 700 -- "${ini_dir}" 2>/dev/null || true
+
+  if [[ ! -f "${ini_path}" ]]; then
+    install -m 600 /dev/null "${ini_path}"
+  fi
+
+  if ! grep -q '^\[zerog-q4_0\]' "${ini_path}" 2>/dev/null; then
+    cat >> "${ini_path}" << EOF
+
+[zerog-q4_0]
+model = ${model_path}
+ctx-size = 6144
+parallel = 2
+kv-unified-per-slot = 3072
+sleep-idle-seconds = 300
+min-mem-mb = 1250
+EOF
+    chmod 600 -- "${ini_path}" 2>/dev/null || true
+  fi
+}
+
+#######################################
+# Проверяет, что rclone установлен и нужный remote настроен.
+# Arguments:
+#   $1 - Строка remote вида gdrive:zerog_lora
+# Returns:
+#   0 если готов, 1 иначе
+#######################################
+ensure_rclone_remote() {
+  local remote_spec="$1"
+  local remote_name="${remote_spec%%:*}:"
+  if ! command -v rclone >/dev/null 2>&1; then
+    err "rclone не установлен. Установите: pkg install rclone"
+    return 1
+  fi
+  if ! rclone listremotes 2>/dev/null | grep -Fxq -- "${remote_name}"; then
+    err "Удалённое хранилище '${remote_name}' не настроено в rclone."
+    echo "Настройте 1 раз командой: rclone config create ${remote_name%:} drive" >&2
+    return 1
+  fi
+  return 0
+}
+
+#######################################
+# Выполняет команду prepare: экспорт, сборка датасета, скан, копирование в Download и Google Drive.
+#######################################
+cmd_prepare() {
+  local kb_dir="${DEFAULT_KB_DIR}"
+  local claude_dir="${DEFAULT_CLAUDE_DIR}"
+  local kit_dir="${DEFAULT_KIT_DIR}"
+  local download_dir="${DEFAULT_DOWNLOAD_KIT_DIR}"
+  local bank_file=""
+  local remote_target="${DEFAULT_RCLONE_REMOTE}"
+  local use_gdrive=0
+  local skip_export=0
+  local open_colab=0
+
+  local arg
+  for arg in "$@"; do
+    case "${arg}" in
+      --kb-dir=*) kb_dir="${arg#*=}" ;;
+      --claude-dir=*) claude_dir="${arg#*=}" ;;
+      --kit-dir=*) kit_dir="${arg#*=}" ;;
+      --download-dir=*) download_dir="${arg#*=}" ;;
+      --bank=*) bank_file="${arg#*=}" ;;
+      --gdrive) use_gdrive=1 ;;
+      --remote=*) remote_target="${arg#*=}"; use_gdrive=1 ;;
+      --skip-export) skip_export=1 ;;
+      --open) open_colab=1 ;;
+      -h|--help) show_help; exit 0 ;;
+      *) err "Неизвестный флаг prepare: ${arg}"; exit 2 ;;
+    esac
+  done
+
+  if (( skip_export == 0 )) && command -v agy-codespeak-export >/dev/null 2>&1; then
+    echo "[1/4] Экспорт свежих сессий Antigravity (без секретов)..."
+    agy-codespeak-export >/dev/null 2>&1 || true
+  else
+    echo "[1/4] Экспорт сессий пропущен."
+  fi
+
+  echo "[2/4] Сборка LoRA-датасета и корпуса imatrix..."
+  local ds_args=(
+    "--kb-dir=${kb_dir}"
+    "--claude-dir=${claude_dir}"
+    "--out-dir=${kit_dir}"
+  )
+  if [[ -n "${bank_file}" ]]; then
+    ds_args+=("--bank=${bank_file}")
+  fi
+
+  local stats_json
+  stats_json="$("${HOME}/taskmgr/bin/agy-lora-dataset" "${ds_args[@]}")"
+  echo "      Статистика: ${stats_json}"
+
+  echo "[3/4] Проверка датасета на утечки секретов..."
+  scan_secrets "${kit_dir}/train_termux.jsonl" "${kit_dir}/imatrix_corpus.txt"
+  echo "      OK: 0 утечек секретов."
+
+  echo "[4/4] Синхронизация комплекта Colab в ${download_dir}..."
+  mkdir -p -- "${download_dir}"
+  cp -f -- "${kit_dir}/train_termux.jsonl" "${download_dir}/train_termux.jsonl"
+  cp -f -- "${kit_dir}/imatrix_corpus.txt" "${download_dir}/imatrix_corpus.txt"
+  if [[ -f "${kit_dir}/zerog_train_gemma3.ipynb" ]]; then
+    cp -f -- "${kit_dir}/zerog_train_gemma3.ipynb" "${download_dir}/zerog_train_gemma3.ipynb"
+  fi
+
+  echo ""
+  echo "✓ Комплект готов в ${download_dir}:"
+  ls -lh -- "${download_dir}/train_termux.jsonl" "${download_dir}/imatrix_corpus.txt" \
+    "${download_dir}/zerog_train_gemma3.ipynb" 2>/dev/null || true
+
+  if (( use_gdrive == 1 )); then
+    echo ""
+    echo "[+] Загрузка комплекта на Google Drive (${remote_target}) через rclone..."
+    ensure_rclone_remote "${remote_target}"
+    rclone copy -- "${kit_dir}/train_termux.jsonl" "${remote_target}"
+    rclone copy -- "${kit_dir}/imatrix_corpus.txt" "${remote_target}"
+    if [[ -f "${kit_dir}/zerog_train_gemma3.ipynb" ]]; then
+      rclone copy -- "${kit_dir}/zerog_train_gemma3.ipynb" "${remote_target}"
+    fi
+    echo "✓ Загружено в ${remote_target} (откройте zerog_train_gemma3.ipynb из Google Drive в Colab)."
+  fi
+
+  if (( open_colab == 1 )); then
+    if command -v termux-open-url >/dev/null 2>&1; then
+      echo "Открываю Google Colab в браузере..."
+      termux-open-url "${COLAB_URL}" || true
+    else
+      echo "Откройте в браузере: ${COLAB_URL}"
+    fi
+  else
+    echo ""
+    echo "Дальше: откройте ${COLAB_URL} (GPU T4), загрузите 3 файла из ${download_dir} и нажмите Run all."
+    echo "После скачивания модели выполните: 0g ai lora install --verify"
+  fi
+}
+
+#######################################
+# Выполняет команду install: поиск/проверка GGUF, установка 0600, пресет, тест/бенч.
+#######################################
+cmd_install() {
+  local src_file=""
+  local download_dir="${DEFAULT_DOWNLOAD_ROOT}"
+  local models_dir="${DEFAULT_MODELS_DIR}"
+  local models_ini="${DEFAULT_MODELS_INI}"
+  local min_size_bytes="${DEFAULT_MIN_SIZE_BYTES}"
+  local remote_target="${DEFAULT_RCLONE_REMOTE}"
+  local use_gdrive=0
+  local no_daemon_stop=0
+  local run_verify=0
+  local run_bench=0
+  local tmp_dl=""
+
+  local arg
+  for arg in "$@"; do
+    case "${arg}" in
+      --file=*) src_file="${arg#*=}" ;;
+      --download-dir=*) download_dir="${arg#*=}" ;;
+      --models-dir=*) models_dir="${arg#*=}" ;;
+      --models-ini=*) models_ini="${arg#*=}" ;;
+      --min-size-bytes=*) min_size_bytes="${arg#*=}" ;;
+      --gdrive) use_gdrive=1 ;;
+      --remote=*) remote_target="${arg#*=}"; use_gdrive=1 ;;
+      --no-daemon-stop) no_daemon_stop=1 ;;
+      --verify) run_verify=1 ;;
+      --bench) run_bench=1 ;;
+      -h|--help) show_help; exit 0 ;;
+      *) err "Неизвестный флаг install: ${arg}"; exit 2 ;;
+    esac
+  done
+
+  if (( use_gdrive == 1 )) && [[ -z "${src_file}" ]]; then
+    ensure_rclone_remote "${remote_target}"
+    local tmp_base="${TMPDIR:-/data/data/com.termux/files/usr/tmp}"
+    tmp_dl="$(mktemp "${tmp_base}/zerog_gguf.XXXXXX")"
+    trap 'rm -f -- "${tmp_dl:-}"' EXIT
+    echo "[0/3] Скачиваю ${MODEL_FILENAME} из ${remote_target} через rclone..."
+    rclone copyto -- "${remote_target}/${MODEL_FILENAME}" "${tmp_dl}"
+    src_file="${tmp_dl}"
+  fi
+
+  if [[ -z "${src_file}" ]]; then
+    local candidate
+    for candidate in \
+      "${download_dir}/${MODEL_FILENAME}" \
+      "${download_dir}/lora_kit/${MODEL_FILENAME}" \
+      "/sdcard/Download/${MODEL_FILENAME}" \
+      "/sdcard/Download/lora_kit/${MODEL_FILENAME}"; do
+      if [[ -f "${candidate}" ]]; then
+        src_file="${candidate}"
+        break
+      fi
+    done
+  fi
+
+  if [[ -z "${src_file}" || ! -f "${src_file}" ]]; then
+    err "Файл модели ${MODEL_FILENAME} не найден. Скачайте его из Colab в /sdcard/Download или укажите --file=PATH."
+    exit 1
+  fi
+
+  local file_size
+  file_size="$(stat -c %s -- "${src_file}")"
+  if (( file_size < min_size_bytes )); then
+    err "Файл слишком мал (${file_size} байт < ${min_size_bytes}): вероятно, скачивание прервалось."
+    exit 1
+  fi
+
+  if ! verify_gguf_header "${src_file}"; then
+    err "Невалидный заголовок файла (ожидается GGUF): ${src_file}"
+    exit 1
+  fi
+
+  if (( no_daemon_stop == 0 )) && command -v 0g >/dev/null 2>&1; then
+    echo "[1/3] Останавливаю активный локальный демон (если запущен)..."
+    0g ai daemon stop >/dev/null 2>&1 || true
+  fi
+
+  echo "[2/3] Устанавливаю модель в ${models_dir}/${MODEL_FILENAME} (права 0600)..."
+  mkdir -p -- "${models_dir}"
+  chmod 700 -- "${models_dir}" 2>/dev/null || true
+
+  local target_path="${models_dir}/${MODEL_FILENAME}"
+  local tmp_path="${target_path}.tmp.$$"
+  cp -- "${src_file}" "${tmp_path}"
+  chmod 600 -- "${tmp_path}"
+  mv -f -- "${tmp_path}" "${target_path}"
+
+  echo "[3/3] Проверяю пресет [zerog-q4_0] в ${models_ini}..."
+  ensure_model_preset "${models_ini}" "${target_path}"
+
+  echo "✓ Модель установлена: ${target_path} ($(du -h -- "${target_path}" | awk '{print $1}'))"
+
+  if (( run_verify == 1 )); then
+    echo ""
+    echo "Запуск дымового теста на [zerog-q4_0]..."
+    0g ai ask --model=zerog-q4_0 "какой командой проверить безопасность устройства?" || true
+    0g ai daemon stop >/dev/null 2>&1 || true
+  fi
+
+  if (( run_bench == 1 )); then
+    echo ""
+    echo "Запуск llama-bench на ядрах Kryo Gold (CPU 6,7)..."
+    taskset -c 6,7 llama-bench -m "${target_path}" -t 2 -p 128 -n 32 -r 2 -fa 1
+  fi
+}
+
+#######################################
+# Выводит статус датасета, синхронизации Colab и установленной модели.
+#######################################
+cmd_status() {
+  local kit_dir="${DEFAULT_KIT_DIR}"
+  local download_dir="${DEFAULT_DOWNLOAD_KIT_DIR}"
+  local models_dir="${DEFAULT_MODELS_DIR}"
+  local models_ini="${DEFAULT_MODELS_INI}"
+  local format="text"
+
+  local arg
+  for arg in "$@"; do
+    case "${arg}" in
+      --kit-dir=*) kit_dir="${arg#*=}" ;;
+      --download-dir=*) download_dir="${arg#*=}" ;;
+      --models-dir=*) models_dir="${arg#*=}" ;;
+      --models-ini=*) models_ini="${arg#*=}" ;;
+      --format=*) format="${arg#*=}" ;;
+      -h|--help) show_help; exit 0 ;;
+      *) err "Неизвестный флаг status: ${arg}"; exit 2 ;;
+    esac
+  done
+
+  local model_path="${models_dir}/${MODEL_FILENAME}"
+  local model_installed=false
+  local model_size=0
+  if [[ -f "${model_path}" ]]; then
+    model_installed=true
+    model_size="$(stat -c %s -- "${model_path}")"
+  fi
+
+  local preset_configured=false
+  if [[ -f "${models_ini}" ]] && grep -q '^\[zerog-q4_0\]' "${models_ini}" 2>/dev/null; then
+    preset_configured=true
+  fi
+
+  local download_synced=false
+  if [[ -s "${download_dir}/train_termux.jsonl" && \
+        -s "${download_dir}/imatrix_corpus.txt" && \
+        -s "${download_dir}/zerog_train_gemma3.ipynb" ]]; then
+    download_synced=true
+  fi
+
+  local total_examples=0
+  local imatrix_bytes=0
+  if [[ -f "${kit_dir}/dataset_stats.json" ]]; then
+    total_examples="$(node -e 'const d=JSON.parse(require("node:fs").readFileSync(process.argv[1],"utf8")); console.log(d.total_examples||0);' "${kit_dir}/dataset_stats.json" 2>/dev/null || echo 0)"
+    imatrix_bytes="$(node -e 'const d=JSON.parse(require("node:fs").readFileSync(process.argv[1],"utf8")); console.log(d.imatrix_bytes||0);' "${kit_dir}/dataset_stats.json" 2>/dev/null || echo 0)"
+  fi
+
+  local rclone_ready=false
+  if command -v rclone >/dev/null 2>&1 && rclone listremotes 2>/dev/null | grep -Fxq 'gdrive:'; then
+    rclone_ready=true
+  fi
+
+  if [[ "${format}" == "json" ]]; then
+    printf '{"total_examples":%s,"imatrix_bytes":%s,"download_synced":%s,"rclone_gdrive_ready":%s,"model_installed":%s,"model_size_bytes":%s,"preset_configured":%s}\n' \
+      "${total_examples}" "${imatrix_bytes}" "${download_synced}" "${rclone_ready}" "${model_installed}" "${model_size}" "${preset_configured}"
+  else
+    echo "=== ZeroG LoRA Pipeline Status ==="
+    echo "Датасет (train_termux.jsonl): ${total_examples} примеров, imatrix: $((imatrix_bytes / 1024)) КБ"
+    echo "Комплект Colab (${download_dir}): ${download_synced}"
+    echo "Google Drive (rclone gdrive:): ${rclone_ready}"
+    echo "Модель (${MODEL_FILENAME}): installed=${model_installed} ($((model_size / 1024 / 1024)) МБ)"
+    echo "Пресет [zerog-q4_0] (${models_ini}): ${preset_configured}"
+  fi
+}
+
+#######################################
+# Точка входа agy-lora-workflow.
+# Arguments:
+#   $@ - Подкоманда и флаги
+#######################################
+main() {
+  umask 077
+  if [[ ":${PATH}:" != *":/data/data/com.termux/files/usr/bin:"* ]]; then
+    export PATH="${PATH}:/data/data/com.termux/files/usr/bin"
+  fi
+
+  local cmd="${1:-}"
+  shift || true
+
+  case "${cmd}" in
+    prepare) cmd_prepare "$@" ;;
+    install) cmd_install "$@" ;;
+    status) cmd_status "$@" ;;
+    -h|--help|help|"") show_help; exit 0 ;;
+    *)
+      err "Неизвестная команда: ${cmd}"
+      show_help >&2
+      exit 2
+      ;;
+  esac
+}
+
+main "$@"
