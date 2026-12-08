@@ -1,0 +1,13 @@
+{
+  "kb_pairs": 517,
+  "bank_qa": 120,
+  "synthetic_qa": 284,
+  "synthetic_react": 104,
+  "react_examples": 165,
+  "guardrail_examples": 50,
+  "distilled_examples": 296,
+  "session_turns": 23,
+  "total_examples": 1017,
+  "imatrix_bytes": 457334,
+  "redacted_count": 0
+}
