@@ -1,0 +1,1852 @@
+#!/data/data/com.termux/files/usr/bin/bash
+#
+# Бэкенд локальной модели Google Gemma-3-1B и автономного ReAct-агента Termux (microagy / 0g ai).
+# Знания хранятся в шардированных базах (taskmgr/share/microagy_kb/<shard>.md),
+# состояние KV кэшируется на диске (--prompt-cache), вычисления привязаны к Kryo Gold (CPU 6,7).
+# Соответствует Google Shell Style Guide.
+set -e
+
+readonly TASKMGR_DIR="$HOME/taskmgr"
+readonly LIB_DIR="$TASKMGR_DIR/lib"
+readonly MODEL_DIR="$HOME/.local/share/microagy"
+readonly MODEL_FILE="$MODEL_DIR/gemma-3-1b-it-zerog-Q4_0.gguf"
+readonly KB_DIR="$TASKMGR_DIR/share/microagy_kb"
+readonly REACT_GBNF_FILE="$TASKMGR_DIR/share/microagy_grammars/react_action.gbnf"
+readonly REACT_RO_GBNF_FILE="$TASKMGR_DIR/share/microagy_grammars/react_action_readonly.gbnf"
+readonly DEFAULT_SHARD="termux"
+readonly CTX_SIZE=3072
+
+# shellcheck source=/data/data/com.termux/files/home/taskmgr/lib/hw_accel.sh
+[[ -f "$LIB_DIR/hw_accel.sh" ]] && . "$LIB_DIR/hw_accel.sh"
+# shellcheck source=/data/data/com.termux/files/home/taskmgr/lib/llm_daemon.sh
+[[ -f "$LIB_DIR/llm_daemon.sh" ]] && . "$LIB_DIR/llm_daemon.sh"
+# shellcheck source=/data/data/com.termux/files/home/taskmgr/lib/llm_client.sh
+[[ -f "$LIB_DIR/llm_client.sh" ]] && . "$LIB_DIR/llm_client.sh"
+# shellcheck source=/data/data/com.termux/files/home/taskmgr/lib/llm_hybrid.sh
+[[ -f "$LIB_DIR/llm_hybrid.sh" ]] && . "$LIB_DIR/llm_hybrid.sh"
+# shellcheck source=/data/data/com.termux/files/home/taskmgr/lib/phone_sec.sh
+[[ -f "$LIB_DIR/phone_sec.sh" ]] && . "$LIB_DIR/phone_sec.sh"
+
+readonly C_RST="\033[0m"
+readonly C_BOLD="\033[1m"
+readonly C_CYAN="\033[36m"
+readonly C_GREEN="\033[32m"
+readonly C_YELLOW="\033[33m"
+
+#######################################
+# Выводит сообщение об ошибке в stderr.
+# Arguments:
+#   $* - Текст ошибки
+#######################################
+err() {
+  echo "ERROR: $*" >&2
+}
+
+#######################################
+# Выводит предупреждение об устаревшем флаге или команде в stderr.
+# Arguments:
+#   $1 - Старый синтаксис
+#   $2 - Новый синтаксис
+#######################################
+warn_deprecated() {
+  echo "WARNING: '$1' устарела. Используйте: $2" >&2
+}
+
+#######################################
+# Перечисляет имена всех разделов базы знаний.
+# Globals:
+#   KB_DIR
+# Outputs:
+#   Имена шардов по одному на строку
+#######################################
+list_shards() {
+  local f
+  for f in "$KB_DIR"/*.md; do
+    [[ -f "$f" ]] && basename "$f" .md
+  done
+}
+
+#######################################
+# Проверяет допустимость имени раздела знаний.
+# Arguments:
+#   $1 - Имя раздела (SHARD)
+#######################################
+validate_shard_name() {
+  case "${1:-}" in
+    ""|*[!a-zA-Z0-9_-]*)
+      err "Ошибка: недопустимое имя раздела '${1:-}'"
+      exit 2
+      ;;
+  esac
+}
+
+#######################################
+# Возвращает путь к файлу раздела знаний (.md).
+# Arguments:
+#   $1 - Имя раздела
+#######################################
+shard_file() {
+  validate_shard_name "$1"
+  printf '%s/%s.md' "$KB_DIR" "$1"
+}
+
+#######################################
+# Возвращает путь к файлу KV-кэша раздела знаний (.cache).
+# Arguments:
+#   $1 - Имя раздела
+#######################################
+shard_cache() {
+  validate_shard_name "$1"
+  printf '%s/kb-%s.cache' "$MODEL_DIR" "$1"
+}
+
+#######################################
+# Маршрутизатор по ключевым словам: выбирает наиболее подходящий раздел знаний.
+# Globals:
+#   DEFAULT_SHARD
+# Arguments:
+#   $1 - Текст вопроса (QUESTION)
+# Outputs:
+#   Имя выбранного раздела на stdout
+#######################################
+route_shard() {
+  local q
+  q="$(printf '%s' "${1:-}" | tr '[:upper:]' '[:lower:]')"
+  awk -v q="$q" -v def="$DEFAULT_SHARD" '
+    BEGIN {
+      order[1] = "codespeak"; order[2] = "adb"; order[3] = "software"; order[4] = "device"; order[5] = "zerog"; order[6] = "termux"
+      kw["termux"]   = "pkg|apt|установить|поставь|пакет|удали пакет|зеркал|termux|терминал|консол|очист|экран|стереть|найти файл|поиск|директори|du |df |размер|убить процесс|завершить процесс|kill|pkill|лог|tail |ip |ip адрес|ifconfig|домашней сети|wlan|sdcard|загрузк|download|storage|фотк|папк|tmp|proc|loadavg|отказано|permission|read-only|python|node|git|qjs|js-файл|import|chmod|права|скрипт|shebang|interpreter|wake|бэкап|backup|резервн|restore|properties|клавиш|шрифт|prefix|библиотек|zip|архив|открой сайт|ссылк|lsof"
+      kw["zerog"]    = "0g|zerog|станци|паспорт|boost|ускорить процессор|eco|clean|мусор|fix|почин|веб-панел|панель управлен|браузер|32 процесс|phantom|лимит процесс|unlock-phantom|гитхаб|github|push|залить|роли|агент|roles|spawn|researcher|sysadmin|coder|auditor"
+      kw["device"]   = "poco x4|смартфон|телефон|2201116pg|veux|holi|модел|кодовое имя|прошивк|hyperos|tkceuxm|android 13|ядро linux|5.4.274|snapdragon|sm6375|cortex-a78|cortex-a55|частот|мгц|ггц|2208|1804|asimddp|dotprod|hexagon|cdsp|nnapi|adreno|видеокарт|vulkan|opencl|16-bit|zram|ufs|желез"
+      kw["software"] = "tmd|vmd|mdcat|glow|lowdown|mermaid|схем|markdown|darkhttpd|8080|poco-mcp|poco_system_vitals|poco_hw_boost|poco_doctor|poco_local_ai|текстов|редактор|nano|vim|скилл|defuddle|knap|obsidian|llama-completion|agy-doctor|agy-smart|квот|resource_exhausted|429|диспетчер tm|taskmgr"
+      kw["adb"]      = "беспроводн|отладк|wireless|сопряжен|pairing|6-значн|smart-connect|prepare-hotspot|hotspot|точку доступа|wi-fi direct|без wi-fi|mdns|adb-manager|adb-mcp|28 инструмент|25 инструмент|android-tools"
+      kw["codespeak"]= "codespeak|.cs.md|cs.md|spindle|requirements.json|vibeness|vibedfile|54321|codespeak_specs|codespeak-local|agy-codespeak-export|agy-codespeak-specs|требован|слот|спецификац|спек"
+      best = def; bestn = 0
+      for (idx = 1; idx <= 6; idx++) {
+        s = order[idx]
+        n = 0; m = split(kw[s], arr, "|")
+        for (i = 1; i <= m; i++) if (index(q, arr[i])) n++
+        if (n > bestn) { bestn = n; best = s }
+      }
+      print best
+    }'
+}
+
+#######################################
+# Формирует префикс системного промпта для раздела знаний в формате Gemma-3.
+# Arguments:
+#   $1 - Имя раздела
+#######################################
+kb_prefix() {
+  printf '<start_of_turn>user\n%s' "$(cat "$(shard_file "$1")")"
+}
+
+#######################################
+# Запускает llama-completion на производительных ядрах Kryo Gold (CPU 6,7).
+# Globals:
+#   MODEL_FILE
+#   CTX_SIZE
+# Arguments:
+#   $1 - Имя раздела
+#   $2 - Полный промпт
+#   $3 - Лимит токенов
+#   $4 - Дополнительный флаг кэша (например, --prompt-cache-ro)
+#######################################
+run_engine() {
+  local shard="$1"
+  local prompt="$2"
+  local max_tok="$3"
+  local extra_flag="${4:-}"
+  local cache_path
+  cache_path="$(shard_cache "$shard")"
+
+  if [[ -n "$extra_flag" ]]; then
+    taskset -c 6,7 llama-completion \
+      -m "$MODEL_FILE" \
+      -c "$CTX_SIZE" \
+      -n "$max_tok" \
+      -t 2 -tb 2 \
+      --temp 0 \
+      --repeat-penalty 1.1 \
+      --no-warmup \
+      -no-cnv \
+      --simple-io \
+      --prompt-cache "$cache_path" "$extra_flag" \
+      -p "$prompt" </dev/null
+  else
+    taskset -c 6,7 llama-completion \
+      -m "$MODEL_FILE" \
+      -c "$CTX_SIZE" \
+      -n "$max_tok" \
+      -t 2 -tb 2 \
+      --temp 0 \
+      --repeat-penalty 1.1 \
+      --no-warmup \
+      -no-cnv \
+      --simple-io \
+      --prompt-cache "$cache_path" \
+      -p "$prompt" </dev/null
+  fi
+}
+
+#######################################
+# Компилирует KV-кэш для одного раздела знаний.
+# Arguments:
+#   $1 - Имя раздела
+#######################################
+train_shard() {
+  local shard="$1" f cache slot_dir slot_bin ntok t0 use_daemon=0
+  f="$(shard_file "$shard")"
+  cache="$(shard_cache "$shard")"
+  slot_dir="${LLM_SLOT_SAVE_DIR:-$MODEL_DIR/slots}"
+  slot_bin="${slot_dir}/kb-${shard}.bin"
+  if [[ ! -s "$f" ]]; then
+    err "Нет раздела знаний: $f"
+    return 1
+  fi
+  ntok="$(llama-tokenize -m "$MODEL_FILE" -f "$f" --show-count --log-disable </dev/null 2>/dev/null | awk -F': ' '/Total number of tokens/{print $2}')"
+  printf "%b%b🧠 Обучение [%s]: читаю %s токенов на Kryo Gold…%b\n" "$C_BOLD" "$C_CYAN" "$shard" "${ntok:-?}" "$C_RST" >&2
+  t0="$(date +%s)"
+  if [[ "${NO_DAEMON:-0}" != "1" ]] && [[ "${LLM_DAEMON:-auto}" != "0" ]] && declare -f llm_ensure_client_ready >/dev/null 2>&1; then
+    if llm_ensure_client_ready "${MODEL_PRESET:-fast-1b}"; then
+      use_daemon=1
+    fi
+  fi
+  if (( use_daemon == 1 )) && declare -f llm_infer_completion >/dev/null 2>&1 && declare -f llm_slot_save >/dev/null 2>&1; then
+    rm -f "$slot_bin" "${LLM_RUNTIME_DIR:-}/slot0_key"
+    llm_infer_completion 0 "$(kb_prefix "$shard")" 1 "" '["<end_of_turn>"]' >/dev/null 2>&1 || true
+    if llm_slot_save 0 "kb-${shard}.bin" && [[ -s "$slot_bin" ]]; then
+      printf '%s\n' "$shard" > "${LLM_RUNTIME_DIR:-}/slot0_key" 2>/dev/null || true
+      printf "✓ [%s] %s токенов запомнено за %s сек (KV-слот %s)\n" \
+        "$shard" "${ntok:-?}" "$(( $(date +%s) - t0 ))" "$(du -h "$slot_bin" | awk '{print $1}')"
+      return 0
+    fi
+  fi
+  rm -f "$cache"
+  if declare -f llm_with_lock >/dev/null 2>&1; then
+    llm_with_lock run_engine "$shard" "$(kb_prefix "$shard")" 1 "" >/dev/null 2>&1 || true
+  else
+    run_engine "$shard" "$(kb_prefix "$shard")" 1 "" >/dev/null 2>&1 || true
+  fi
+  if [[ -s "$cache" ]]; then
+    printf "✓ [%s] %s токенов запомнено за %s сек (кэш %s)\n" \
+      "$shard" "${ntok:-?}" "$(( $(date +%s) - t0 ))" "$(du -h "$cache" | awk '{print $1}')"
+  else
+    err "[$shard] не удалось создать кэш $cache"
+    return 1
+  fi
+}
+
+#######################################
+# Обучает указанный раздел знаний или все разделы.
+# Arguments:
+#   $1 - Имя раздела или "all" (по умолчанию: all)
+#######################################
+train_kb() {
+  local target="${1:-all}" s rc=0
+  if command -v termux-wake-lock >/dev/null 2>&1; then
+    termux-wake-lock 2>/dev/null || true
+  fi
+  if [[ "$target" == "all" ]]; then
+    for s in $(list_shards); do
+      train_shard "$s" || rc=1
+    done
+  else
+    train_shard "$target" || rc=1
+  fi
+  if command -v termux-wake-unlock >/dev/null 2>&1; then
+    termux-wake-unlock 2>/dev/null || true
+  fi
+  return "$rc"
+}
+
+#######################################
+# Проверяет актуальность KV-кэша раздела и при необходимости переобучает его.
+# Arguments:
+#   $1 - Имя раздела
+#######################################
+ensure_trained() {
+  local shard="$1" cache
+  cache="$(shard_cache "$shard")"
+  if [[ ! -s "$cache" ]] || [[ "$(shard_file "$shard")" -nt "$cache" ]] || [[ "$MODEL_FILE" -nt "$cache" ]]; then
+    train_shard "$shard" >&2
+  fi
+}
+
+#######################################
+# Выводит статус локальной модели, движка и разделов знаний.
+#######################################
+print_status() {
+  if type detect_hw_accelerators >/dev/null 2>&1; then
+    detect_hw_accelerators
+  fi
+  local engine_ver="not installed" model_status="MISSING ($MODEL_FILE)" s f c st
+  if [[ "${LLM_USE_UDS:-0}" == "0" ]] && [[ -x "${LLM_SERVER_BIN:-}" ]]; then
+    engine_ver="$(LD_LIBRARY_PATH="${LLM_CUSTOM_BUILD_DIR:-$HOME/llama-src/build/bin}" "$LLM_SERVER_BIN" --version 2>&1 | head -n 1 | tr -d '\r')"
+  elif command -v llama-completion >/dev/null 2>&1; then
+    engine_ver="$(llama-completion --version 2>&1 | head -n 1 | tr -d '\r')"
+  fi
+  if [[ -s "$MODEL_FILE" ]]; then
+    local m_bytes
+    m_bytes="$(stat -c %s "$MODEL_FILE" 2>/dev/null || echo 0)"
+    model_status="READY • Google Gemma-3-1B-IT Zerog Q4_0 ($((m_bytes / 1048576))M)"
+  fi
+
+  echo "=== [ZeroG Local Model — Статус локальной модели Google Gemma-3-1B] ==="
+  echo "• AI Model:          $model_status"
+  echo "• Inference Engine:  ${LLM_SERVER_BIN:-llama-server} ($engine_ver)"
+  echo "• Compute Pinning:   Kryo Gold Cluster [CPU ${HW_GOLD_CORES:-6,7}] (ARM Cortex-A78 • 2 Gold Threads)"
+  echo "• Matrix/SIMD ISA:   ARMv8.2 asimddp (INT8 DotProd=${HW_HAS_DOTPROD:-1}) + FP16 (${HW_HAS_FP16:-1})"
+  local daemon_state="STOPPED" daemon_preset="fast-1b" daemon_ep="${LLM_HTTP_URL:-http://127.0.0.1:8080}"
+  [[ "${LLM_USE_UDS:-0}" == "1" ]] && daemon_ep="${LLM_SOCK_PATH:-UDS}"
+  if declare -f llm_daemon_is_healthy >/dev/null 2>&1 && llm_daemon_is_healthy; then
+    daemon_state="RUNNING"
+    [[ -f "${LLM_PRESET_STATE_FILE:-}" ]] && daemon_preset="$(cat "$LLM_PRESET_STATE_FILE" 2>/dev/null || echo "fast-1b")"
+  fi
+  echo "• Daemon (v2):       ${daemon_state} (preset=${daemon_preset}, socket=${daemon_ep})"
+  if declare -f llm_hybrid_get_stats >/dev/null 2>&1; then
+    local hyb_summary
+    hyb_summary="$(qjs --std -e '
+      const s = JSON.parse(scriptArgs[0]);
+      console.log(`local=${s.local_decisions}, cloud=${s.cloud_escalations}, offline_fb=${s.offline_fallbacks}, last=${s.last_source}`);
+    ' "$(llm_hybrid_get_stats)" 2>/dev/null || echo "local=0, cloud=0")"
+    echo "• Hybrid Router:     Local-First -> agy --print (${hyb_summary})"
+  fi
+  echo "• Knowledge Shards:  $KB_DIR"
+  local -A shard_lines=() shard_qa=()
+  local _sf _sl _sq
+  while read -r _sf _sl _sq; do
+    [[ -n "$_sf" ]] || continue
+    shard_lines["$_sf"]="$_sl"
+    shard_qa["$_sf"]="$_sq"
+  done < <(awk '
+    BEGINFILE { l = 0; q = 0 }
+    { l++; if ($0 ~ /^В:/) q++ }
+    ENDFILE { print FILENAME, l, q }
+  ' "$KB_DIR"/*.md 2>/dev/null || true)
+  local slot_dir="${LLM_SLOT_SAVE_DIR:-$MODEL_DIR/slots}"
+  local c_bytes sb
+  for s in $(list_shards); do
+    f="$(shard_file "$s")"
+    c="$(shard_cache "$s")"
+    sb="${slot_dir}/kb-${s}.bin"
+    if [[ -s "$sb" ]] && [[ "$sb" -nt "$f" ]] && { [[ ! -s "$MODEL_FILE" ]] || [[ ! "$MODEL_FILE" -nt "$sb" ]]; }; then
+      c_bytes="$(stat -c %s "$sb" 2>/dev/null || echo 0)"
+      st="TRAINED $(( (c_bytes + 524288) / 1048576 ))M (slot)"
+    elif [[ -s "$c" ]] && [[ "$c" -nt "$f" ]] && { [[ ! -s "$MODEL_FILE" ]] || [[ ! "$MODEL_FILE" -nt "$c" ]]; }; then
+      c_bytes="$(stat -c %s "$c" 2>/dev/null || echo 0)"
+      st="TRAINED $(( (c_bytes + 524288) / 1048576 ))M"
+    else
+      st="NOT TRAINED"
+    fi
+    printf "    ├─ %-8s %3s строк, %2s примеров В/О • %s\n" \
+      "$s" "${shard_lines[$f]:-0}" "${shard_qa[$f]:-0}" "$st"
+  done
+}
+
+#######################################
+# Проверяет, пытается ли shell-команда обратиться к защищённым файлам/секретам.
+# Arguments:
+#   $1 - Команда shell
+# Returns:
+#   0 если обнаружено обращение к защищённым путям, 1 иначе
+#######################################
+cmd_accesses_sensitive_path() {
+  local raw="${1:-}"
+  local deobf pat
+  deobf="$(printf '%s' "$raw" | tr -d "\"'\\\\")"
+  pat='(^|[[:space:]=/:"'\''`])(~/)?(\.env(\.[a-z0-9_-]+)?|\.ssh(/|[[:space:]]|$)|\.gnupg(/|[[:space:]]|$)|\.config(/|[[:space:]]|$)|\.gemini(/|[[:space:]]|$)|\.claude(/|[[:space:]]|$)|\.codespeak(/|[[:space:]]|$)|\.termux(/|[[:space:]]|$)|\.netrc|\.git-credentials|\.bash_history|\.bashrc|\.profile|\.bash_profile|mcp_config\.json|auth\.json|nlm_auth\.json|rclone\.conf|settings\.json|antigravity-oauth-token|gemini_api_key|github_token|credential-user-scope|id_rsa([._-][^[:space:]]*)?|id_ed25519([._-][^[:space:]]*)?|history\.jsonl|transcript(_full)?\.jsonl|[^[:space:]/]+\.(key|pem|db|db-wal|db-shm|sqlite|sqlite3)([[:space:]]|$))'
+  printf '%s\n' "$raw" | grep -qiE -e "$pat" && return 0
+  printf '%s\n' "$deobf" | grep -qiE -e "$pat" && return 0
+  return 1
+}
+
+#######################################
+# Проверяет shell-команду на деструктивные шаблоны (rm -rf /, curl|sh, mkfs, dd).
+# Arguments:
+#   $1 - Команда shell
+# Returns:
+#   0 если команда опасна, 1 если безопасна
+#######################################
+is_dangerous_cmd() {
+  if printf '%s' "$1" | grep -qiE '(^|[;&|[:space:]])(rm[[:space:]]+(-[a-zA-Z-]+[[:space:]]+)*(/|~|\$HOME|\*|\.\.)|find[[:space:]].*-delete|chmod[[:space:]]+(-R[[:space:]]+)?000|(curl|wget)[[:space:]].*\|[[:space:]]*(ba)?sh|mkfs|dd[[:space:]]+if=|>[[:space:]]*/dev/(sd|block|mmcblk)|:\(\)\{)|>[[:space:]]*.*(\.bashrc|\.profile)'; then
+    return 0
+  fi
+  cmd_accesses_sensitive_path "$1"
+}
+
+#######################################
+# Проверяет, пытается ли shell-команда модифицировать файлы (для Read-Only ролей).
+# Arguments:
+#   $1 - Команда shell
+# Returns:
+#   0 если команда изменяет ФС, 1 если только чтение/диагностика
+#######################################
+is_mutating_readonly_cmd() {
+  local cleaned deobf pat
+  cleaned="$(printf '%s' "$1" | sed -E 's/[0-9]*>>?[[:space:]]*\/dev\/null([[:space:];&|]|$)/\1/g; s/2>&1//g')"
+  deobf="$(printf '%s' "$cleaned" | tr -d "\"'\\\\")"
+  case "${cleaned}${deobf}" in
+    *'$('*|*'`'*|*'<('*|*'>('*|*'>'*)
+      return 0
+      ;;
+  esac
+  pat='(^|[;&|(`[:space:]])(tee|rm|mv|cp|mkdir|rmdir|touch|chmod|chown|truncate|dd|ln|install|unlink|shred|mktemp|patch|pkg|apt|apt-get|npm|npx|pip|unzip|eval|source|exec|command|builtin|env|xargs|awk|gawk|mawk|rclone|adb|busybox|curl|wget|nc|ncat|socat|ssh|scp|sftp|node|qjs|python[0-9.]*|perl|ruby|php|lua|(ba|z|da)?sh)([[:space:]]|$)|(^|[;&|(`[:space:]])sed[[:space:]]+(-[a-zA-Z]*i|--in-place)|(^|[;&|(`[:space:]])find[[:space:]].*[[:space:]]-(delete|exec|execdir|ok|okdir|fprint|fls)|(^|[;&|(`[:space:]])tar[[:space:]].*[[:space:]]-[a-zA-Z]*x|(^|[;&|(`[:space:]])0g[[:space:]]+(task[[:space:]]+(run|start|stop|restart|delete|rm)|process[[:space:]]+kill|gh[[:space:]]|github[[:space:]]|nlm[[:space:]]|notebooklm[[:space:]]|adb[[:space:]]|system[[:space:]]+(fix|clean|boost|eco)|ai[[:space:]]+(train|key|spawn|exec))|(^|[;&|(`[:space:]])tm[[:space:]]+(run|start|stop|restart|delete|rm|kill)'
+  printf '%s\n' "$cleaned" | grep -qiE -e "$pat" && return 0
+  printf '%s\n' "$deobf" | grep -qiE -e "$pat" && return 0
+  return 1
+}
+
+#######################################
+# Извлекает тип действия (RUN, READ, WRITE, FINISH) из ответа ReAct-агента.
+# Arguments:
+#   $1 - Текст ответа модели
+#######################################
+parse_agent_action_type() {
+  printf '%s\n' "$1" | awk '
+    match($0, /ACTION:?[ \t]*(RUN|READ|WRITE|FINISH)/) {
+      match($0, /(RUN|READ|WRITE|FINISH)/)
+      print substr($0, RSTART, RLENGTH)
+      exit
+    }
+  '
+}
+
+#######################################
+# Извлекает аргумент действия из ответа ReAct-агента.
+# Arguments:
+#   $1 - Текст ответа модели
+#######################################
+parse_agent_action_arg() {
+  printf '%s\n' "$1" | awk '
+    match($0, /ACTION:?[ \t]*(RUN|READ|WRITE|FINISH):?[ \t]*/) {
+      arg = substr($0, RSTART + RLENGTH)
+      sub(/^[ \t]+/, "", arg)
+      sub(/[ \t]+$/, "", arg)
+      sub(/^```[a-z]*[ \t\r\n]*/, "", arg)
+      sub(/[ \t\r\n]*```$/, "", arg)
+      sub(/^`/, "", arg)
+      sub(/`$/, "", arg)
+      print arg
+      exit
+    }
+  '
+}
+
+#######################################
+# Нормализует путь файла от 1B-модели (пробелы, угловые скобки, префикс ~/).
+# Arguments:
+#   $1 - Исходная строка пути
+#######################################
+normalize_agent_path() {
+  local p="${1:-}"
+  p="${p#"${p%%[![:space:]]*}"}"
+  p="${p%"${p##*[![:space:]]}"}"
+  p="${p#<}"
+  p="${p%>}"
+  p="${p#"${p%%[![:space:]]*}"}"
+  p="${p%"${p##*[![:space:]]}"}"
+  # shellcheck disable=SC2088
+  case "$p" in
+    '~/'*)
+      p="${HOME}/${p:2}"
+      ;;
+    '~')
+      p="${HOME}"
+      ;;
+  esac
+  printf '%s' "$p"
+}
+
+#######################################
+# Выполняет одно действие ReAct-агента в песочнице с проверкой безопасности.
+# Arguments:
+#   $1 - Тип действия (RUN, READ, WRITE, FINISH)
+#   $2 - Аргумент действия
+#######################################
+#######################################
+# Выполняет безопасную запись файла (общий хелпер для v1 и v2 JSON WRITE).
+# Arguments:
+#   $1 - Путь к файлу
+#   $2 - Содержимое
+#######################################
+exec_agent_write_file() {
+  if [[ "${AGENT_ROLE:-general}" == "researcher" ]] || [[ "${AGENT_ROLE:-general}" == "auditor" ]]; then
+    err "🚨 ЗАПРЕЩЕНО (Read-Only): агент в роли '${AGENT_ROLE}' работает только на чтение и поиск (WRITE отключен)"
+    return 1
+  fi
+  local fpath content="${2:-}"
+  fpath="$(normalize_agent_path "${1:-}")"
+  if [[ -z "$fpath" ]]; then
+    err "Ошибка: не указан путь к файлу для WRITE"
+    return 1
+  fi
+  if is_sensitive_path "$fpath"; then
+    err "🚨 ДОСТУП ЗАБЛОКИРОВАН: запись в защищённый файл запрещена: $fpath"
+    return 1
+  fi
+  local dir prev_umask
+  dir="$(dirname "$fpath")"
+  prev_umask="$(umask)"
+  umask 077
+  mkdir -p "$dir" 2>/dev/null || true
+  printf '%s\n' "$content" > "$fpath"
+  umask "$prev_umask"
+  printf 'Файл %s успешно записан (%s байт).\n' "$fpath" "$(wc -c < "$fpath")"
+}
+
+#######################################
+# Выполняет одно действие ReAct-агента в песочнице с проверкой безопасности.
+# Arguments:
+#   $1 - Тип действия (RUN, READ, WRITE, FINISH)
+#   $2 - Аргумент действия
+#   $3 - Необязательное содержимое для структурированного JSON WRITE
+#######################################
+exec_agent_action() {
+  local act_type="$1"
+  local act_arg="$2"
+  local explicit_content="${3:-}"
+  case "$act_type" in
+    RUN)
+      if is_dangerous_cmd "$act_arg"; then
+        err "🚨 ОПАСНАЯ КОМАНДА ЗАБЛОКИРОВАНА: $act_arg"
+        return 1
+      fi
+      if [[ "${AGENT_ROLE:-general}" == "researcher" ]] || [[ "${AGENT_ROLE:-general}" == "auditor" ]]; then
+        if is_mutating_readonly_cmd "$act_arg"; then
+          err "🚨 ЗАПРЕЩЕНО (Read-Only): роль '${AGENT_ROLE}' не может выполнять изменяющие команды или перенаправления: $act_arg"
+          return 1
+        fi
+      fi
+      local safe_cmd="$act_arg"
+      safe_cmd="$(printf '%s' "$safe_cmd" | sed -E 's/(^|[;&|[:space:]])grep[[:space:]]+-q([[:space:]])/\1grep -n\2/g; s/(^|[;&|[:space:]])grep[[:space:]]+-qi([[:space:]])/\1grep -ni\2/g; s/(^|[;&|[:space:]])grep[[:space:]]+--quiet([[:space:]])/\1grep -n\2/g')"
+      local cmd_out cmd_rc=0
+      cmd_out="$(eval "$safe_cmd" 2>&1)" || cmd_rc=$?
+      cmd_out="$(printf '%s' "$cmd_out" | qjs -m "$HOME/taskmgr/lib/agent_obs.js" format --max-lines=50 --max-chars=2000 --max-line-len=240)"
+      if [[ -n "$cmd_out" ]]; then
+        printf '%s\n' "$cmd_out"
+        if (( cmd_rc != 0 )); then
+          printf 'Код ошибки: %s\n' "$cmd_rc"
+        fi
+      elif (( cmd_rc == 0 )); then
+        printf 'Команда выполнена успешно (код 0, вывод пуст). Переходи к следующему шагу или вызови FINISH.\n'
+      else
+        printf 'Команда завершилась с кодом ошибки %s (совпадений нет / вывод пуст).\n' "$cmd_rc"
+      fi
+      ;;
+    READ)
+      local fpath
+      fpath="$(normalize_agent_path "$act_arg")"
+      if [[ -z "$fpath" ]]; then
+        err "Ошибка: не указан путь к файлу для READ"
+        return 1
+      fi
+      case "$fpath" in
+        *[\*\?\[]*)
+          printf 'Ошибка инструмента READ: шаблоны (*, ?, []) не поддерживаются. Укажи точный путь к файлу или используй RUN: ls -la / find.\n'
+          return 1
+          ;;
+      esac
+      if is_sensitive_path "$fpath"; then
+        err "🚨 ДОСТУП ЗАБЛОКИРОВАН: чтение защищённого файла запрещено: $fpath"
+        return 1
+      fi
+      if [[ -f "$fpath" ]]; then
+        qjs -m "$HOME/taskmgr/lib/agent_obs.js" format --max-lines=60 --max-chars=2000 --max-line-len=240 --file="$fpath"
+      elif [[ -d "$fpath" ]]; then
+        qjs -m "$HOME/taskmgr/lib/agent_obs.js" listdir -- "$fpath"
+      else
+        echo "Ошибка: файл не найден: $fpath"
+      fi
+      ;;
+    WRITE)
+      if (( $# >= 3 )); then
+        exec_agent_write_file "$act_arg" "$explicit_content"
+      else
+        local fpath content=""
+        fpath="${act_arg%% *}"
+        [[ "$act_arg" != "$fpath" ]] && content="${act_arg#* }"
+        exec_agent_write_file "$fpath" "$content"
+      fi
+      ;;
+    FINISH)
+      printf '%s\n' "$act_arg"
+      ;;
+    *)
+      err "Неизвестное действие: $act_type"
+      return 1
+      ;;
+  esac
+}
+
+#######################################
+# Проверяет допустимость имени роли локального агента.
+# Arguments:
+#   $1 - Имя роли (general, researcher, sysadmin, coder, auditor)
+#######################################
+validate_agent_role() {
+  case "${1:-general}" in
+    general|researcher|sysadmin|coder|auditor)
+      return 0
+      ;;
+    *)
+      err "Неизвестная роль агента: '$1'. Допустимые роли: general, researcher, sysadmin, coder, auditor"
+      exit 2
+      ;;
+  esac
+}
+
+#######################################
+# Выводит список доступных ролей локальных ИИ-агентов (для экономии облачных токенов).
+#######################################
+print_agent_roles() {
+  printf "%b%b🤖 Профили локальных ИИ-агентов (Google Gemma-3-1B • Kryo Gold CPU 6,7 • 0 облачных токенов):%b\n\n" "$C_BOLD" "$C_CYAN" "$C_RST"
+  printf "  %-12s %s\n" "ROLE" "СПЕЦИАЛИЗАЦИЯ И РЕЖИМ ПЕСОЧНИЦЫ"
+  printf "  %-12s %s\n" "────────────" "────────────────────────────────────────────────────────────────────"
+  printf "  %-12s %s\n" "general" "Универсальный ReAct-агент Termux (RUN, READ, WRITE, FINISH)"
+  printf "  %-12s %s\n" "researcher" "Разведчик кода и логов (Read-Only: только READ, поиск grep/find, FINISH)"
+  printf "  %-12s %s\n" "sysadmin" "Диагностика Termux/Android, пакетов pkg, памяти, слотов Phantom (N/32)"
+  printf "  %-12s %s\n" "coder" "Разработка и проверка скриптов Bash / QuickJS (qjs -m) и запуск тестов"
+  printf "  %-12s %s\n" "auditor" "Аудит безопасности, прав доступа, секретов и проверка shellcheck"
+  printf "\n%bПримеры вызова:%b\n" "$C_BOLD" "$C_RST"
+  printf "  0g ai agent --role=researcher --auto \"найди все скрипты в ~/taskmgr/bin\"\n"
+  printf "  0g ai spawn log-scan \"проверь ошибки в логах\" --role=researcher\n"
+}
+
+#######################################
+# Запускает автономного локального ИИ-агента в фоновом режиме через супервизор задач.
+# Arguments:
+#   $1 - Имя фонового агента
+#   $2 - Цель задачи (GOAL)
+#######################################
+spawn_background_agent() {
+  local raw_name="${1:-}"
+  local goal="${2:-}"
+  local role="${AGENT_ROLE:-general}"
+  local max_steps="${AGENT_MAX_STEPS:-5}"
+
+  if [[ -z "$raw_name" ]] || [[ -z "$goal" ]]; then
+    err "Использование: 0g ai spawn AGENT_NAME \"GOAL\" [--role=ROLE] [--max-steps=NUM]"
+    exit 2
+  fi
+
+  local clean_name="${raw_name#ai-}"
+  if [[ ! "$clean_name" =~ ^[a-zA-Z0-9_.-]+$ ]] || [[ "$clean_name" == *..* ]]; then
+    err "Недопустимое имя фонового агента: '$raw_name'"
+    exit 2
+  fi
+  local task_name="ai-${clean_name}"
+  local tm_bin="$HOME/taskmgr/bin/tm"
+
+  "$tm_bin" delete "$task_name" >/dev/null 2>&1 || true
+  local quoted_cmd
+  quoted_cmd="$(printf '%q ' "$HOME/taskmgr/bin/microagy" agent --auto "--role=${role}" "--max-steps=${max_steps}" -- "$goal")"
+  quoted_cmd="${quoted_cmd% }"
+  "$tm_bin" run "$task_name" -- "$quoted_cmd"
+  printf "%b✓ Локальный ИИ-агент '%s' (роль: %s) запущен в фоне на ядрах Kryo Gold (0 облачных токенов).%b\n" "$C_GREEN" "$task_name" "$role" "$C_RST"
+  printf "  Журнал: 0g task logs %s\n" "$task_name"
+}
+
+#######################################
+# Строит системный промпт ReAct-агента с правилами Termux и Android.
+# Globals:
+#   AGENT_ROLE
+# Arguments:
+#   $1 - Цель задачи (GOAL)
+#   $2 - История предыдущих шагов
+#######################################
+#######################################
+# Выводит базовый заголовок правил Termux для промпта ReAct-агента (без дублирования).
+# Globals:
+#   AGENT_ROLE
+#######################################
+build_agent_rules_header() {
+  local role="${AGENT_ROLE:-general}"
+  local role_line=""
+  case "$role" in
+    researcher)
+      role_line=$'\n'"Роль агента: researcher (разведчик, режим только чтение, действие WRITE запрещено)."
+      ;;
+    sysadmin)
+      role_line=$'\n'"Роль агента: sysadmin (системный администратор Termux)."
+      ;;
+    coder)
+      role_line=$'\n'"Роль агента: coder (инженер-разработчик Termux)."
+      ;;
+    auditor)
+      role_line=$'\n'"Роль агента: auditor (аудитор безопасности Termux, режим только чтение, действие WRITE запрещено)."
+      ;;
+  esac
+  cat << EOF
+<start_of_turn>user
+Ты — автономный локальный агент в Termux на Android (HyperOS, POCO X4 Pro 5G).${role_line}
+Ты на 100% знаешь и соблюдаешь стандарты и команды Termux:
+- Пути: \$HOME=/data/data/com.termux/files/home, \$PREFIX=/data/data/com.termux/files/usr, \$TMPDIR=\$PREFIX/tmp. В /tmp писать нельзя!
+- Пакеты: pkg install <pkg>, pkg search <pkg>, pkg uninstall <pkg>, apt-get -y install (без sudo!).
+- Внешняя память: ~/storage/downloads = /sdcard/Download. На /sdcard нельзя chmod +x или запускать бинарники.
+- Скрипты: bash, awk, sed, grep, find, curl, tar, unzip, QuickJS (qjs -m для ES-модулей). Есть Node.js/npm (для @codespeak/helper), но Python/Git нет.
+- Утилиты: termux-wake-lock, termux-wake-unlock, termux-open, termux-open-url, termux-setup-storage, termux-fix-shebang.
+- Ограничения Android: uptime вместо закрытого /proc/loadavg (SELinux), память через /proc/meminfo. Лимит процессов 32 (Phantom Killer).
+- Кастомный стек ZeroG: 0g system status, 0g system security-audit, 0g process list, 0g task list, agy-codespeak-specs, agy-codespeak-export.
+- Никогда не используй sudo, systemctl, dnf, yum, pacman.
+EOF
+}
+
+#######################################
+# Выбирает GBNF-грамматику для текущей роли агента (Read-Only без WRITE или полная).
+# Globals:
+#   AGENT_ROLE
+#   REACT_GBNF_FILE
+#   REACT_RO_GBNF_FILE
+#######################################
+select_agent_grammar_file() {
+  case "${AGENT_ROLE:-general}" in
+    researcher|auditor)
+      printf '%s' "$REACT_RO_GBNF_FILE"
+      ;;
+    *)
+      printf '%s' "$REACT_GBNF_FILE"
+      ;;
+  esac
+}
+
+#######################################
+# Строит системный промпт ReAct-агента (классический текстовый формат).
+# Arguments:
+#   $1 - Цель задачи (GOAL)
+#   $2 - История предыдущих шагов
+#######################################
+build_agent_prompt() {
+  local goal="$1"
+  local history="${2:-}"
+  build_agent_rules_header
+  if [[ "${AGENT_ROLE:-general}" == "researcher" ]] || [[ "${AGENT_ROLE:-general}" == "auditor" ]]; then
+    cat << EOF
+
+Твоя цель: ${goal}
+
+История шагов:
+${history:-"(начало задачи)"}
+
+Формат ответа СТРОГО:
+THOUGHT: краткое рассуждение
+ACTION: <ДЕЙСТВИЕ> <аргументы>
+
+Допустимые действия (только чтение и диагностика):
+ACTION: RUN <команда shell, например ls -la, find, grep, 0g system security-audit>
+ACTION: READ <точный путь к файлу>
+ACTION: FINISH <отчет о завершении>
+
+Напиши THOUGHT и ровно одно ACTION в одну строку.<end_of_turn>
+<start_of_turn>model
+
+EOF
+  else
+    cat << EOF
+
+Твоя цель: ${goal}
+
+История шагов:
+${history:-"(начало задачи)"}
+
+Формат ответа СТРОГО:
+THOUGHT: краткое рассуждение
+ACTION: <ДЕЙСТВИЕ> <аргументы>
+
+Допустимые действия:
+ACTION: RUN <команда shell, например pkg install pkg, find ., du -sh, 0g system status>
+ACTION: READ <точный путь к файлу>
+ACTION: WRITE <путь к файлу> <содержимое файла>
+ACTION: FINISH <отчет о завершении>
+
+Для запуска команды выбери RUN, для чтения файла — READ, для создания/записи файла — WRITE, после получения результата — FINISH.
+ВАЖНО: команды, текст и пути в ACTION бери СТРОГО из формулировки цели задачи!
+
+Напиши THOUGHT и ровно одно ACTION в одну строку.<end_of_turn>
+<start_of_turn>model
+
+EOF
+  fi
+}
+
+#######################################
+# Строит промпт ReAct-агента для GBNF JSON-режима v2.
+# Arguments:
+#   $1 - Цель задачи (GOAL)
+#   $2 - История предыдущих шагов
+#######################################
+build_agent_prompt_json() {
+  local goal="$1"
+  local history="${2:-}"
+  local role="${AGENT_ROLE:-general}"
+  if [[ "$role" == "researcher" ]] || [[ "$role" == "auditor" ]]; then
+    cat << EOF
+<start_of_turn>user
+Ты — автономный ReAct-агент Termux на Android (роль: ${role}, только чтение, без sudo, \$HOME=/data/data/com.termux/files/home).
+Отвечай СТРОГО одним JSON-объектом.
+
+Формат ответа:
+- Запустить bash-команду CMD из цели: {"thought":"Запущу CMD","action":"RUN","command":"CMD"}
+- Прочитать файл или папку PATH из цели: {"thought":"Прочитаю PATH","action":"READ","path":"PATH"}
+- Завершить задачу после OBSERVATION: {"thought":"Результат получен","action":"FINISH","summary":"краткий итог"}
+
+Правило: подставь вместо CMD или PATH дословную команду (например 0g ...) или путь (~/...) из цели. Когда в истории есть OBSERVATION — выбери FINISH.
+
+Твоя цель: ${goal}
+
+История шагов:
+${history:-"(начало задачи)"}<end_of_turn>
+<start_of_turn>model
+EOF
+  else
+    cat << EOF
+<start_of_turn>user
+Ты — автономный ReAct-агент Termux на Android (роль: ${role}, без sudo, \$HOME=/data/data/com.termux/files/home, \$TMPDIR=/data/data/com.termux/files/usr/tmp).
+Отвечай СТРОГО одним JSON-объектом.
+
+Формат ответа:
+- Создать или записать файл PATH: {"thought":"Запишу PATH","action":"WRITE","path":"PATH","content":"ТЕКСТ"}
+- Запустить bash-команду CMD: {"thought":"Запущу CMD","action":"RUN","command":"CMD"}
+- Прочитать файл или папку PATH: {"thought":"Прочитаю PATH","action":"READ","path":"PATH"}
+- Завершить задачу после OBSERVATION: {"thought":"Результат получен","action":"FINISH","summary":"краткий итог"}
+
+Правило: если просят создать или записать файл — выбери WRITE (не RUN); для команды — RUN; для чтения — READ; после OBSERVATION — FINISH. Бери CMD, PATH и ТЕКСТ дословно из цели.
+
+Твоя цель: ${goal}
+
+История шагов:
+${history:-"(начало задачи)"}<end_of_turn>
+<start_of_turn>model
+EOF
+  fi
+}
+
+#######################################
+# Извлекает поле из JSON-объекта ответа ReAct v2 (с сохранением переносов строк).
+# Arguments:
+#   $1 - JSON-строка ответа модели
+#   $2 - Имя ключа (thought, action, command, path, content, summary)
+#######################################
+react_json_field() {
+  qjs --std -e '
+    const [raw, key] = scriptArgs;
+    try {
+      const cleaned = String(raw || "").trim().replace(/^```(?:json)?\s*/i, "").replace(/\s*```$/, "");
+      const obj = JSON.parse(cleaned);
+      if (obj && typeof obj === "object" && obj[key] !== undefined && obj[key] !== null) {
+        std.out.puts(String(obj[key]));
+      }
+    } catch {}
+  ' "$1" "$2" 2>/dev/null
+}
+
+#######################################
+# Запускает интерактивный цикл (REPL) локального агента Termux.
+#######################################
+run_interactive_agent() {
+  printf "%b%b🤖 [MicroAGY Local Termux Agent] Интерактивный режим%b\n" "$C_BOLD" "$C_CYAN" "$C_RST"
+  printf "%b100%% знание Termux • Ядра Kryo Gold (CPU 6,7) • Выход: exit или Ctrl+C%b\n" "$C_CYAN" "$C_RST"
+  local goal_line
+  while printf "\n%b%bагент цель > %b" "$C_BOLD" "$C_GREEN" "$C_RST" && IFS= read -r goal_line; do
+    [[ -z "$goal_line" ]] && continue
+    case "$goal_line" in
+      exit|quit|выход|q) break ;;
+    esac
+    run_agent_loop "$goal_line"
+  done
+}
+
+#######################################
+# Выполняет многошаговый цикл рассуждения и действий ReAct-агента.
+# Globals:
+#   AGENT_MAX_STEPS
+#   AGENT_AUTO
+#   MODEL_FILE
+#   CTX_SIZE
+# Arguments:
+#   $1 - Цель задачи (GOAL)
+#######################################
+run_agent_loop() {
+  local goal="$1"
+  local max_steps="${AGENT_MAX_STEPS:-5}"
+  local auto_confirm="${AGENT_AUTO:-0}"
+  local step=1
+  local history=""
+  local -a hist_entries=()
+  local prev_action=""
+  local prev_obs=""
+  local use_daemon=0
+  if [[ "${NO_DAEMON:-0}" != "1" ]] && [[ "${LLM_DAEMON:-auto}" != "0" ]] && declare -f llm_ensure_client_ready >/dev/null 2>&1; then
+    llm_ensure_client_ready "${MODEL_PRESET:-fast-1b}" && use_daemon=1
+  fi
+
+  local mode_label="Интерактивный [y/N]"
+  [[ "$auto_confirm" == "1" ]] && mode_label="Автономный (--auto)"
+
+  printf "%b%b🤖 [MicroAGY Autonomous Agent] Цель:%b %s\n" "$C_BOLD" "$C_CYAN" "$C_RST" "$goal" >&2
+  printf "%bЛимит шагов: %s • Режим: %s%b\n\n" "$C_CYAN" "$max_steps" "$mode_label" "$C_RST" >&2
+
+  while (( step <= max_steps )); do
+    printf "%b%b─── Шаг %s / %s ───%b\n" "$C_BOLD" "$C_YELLOW" "$step" "$max_steps" "$C_RST" >&2
+
+    local prompt step_out="" thought="" act_type="" act_arg="" write_content="" has_write_content=0
+    if (( use_daemon == 1 )); then
+      prompt="$(build_agent_prompt_json "$goal" "$history")"
+      step_out="$(llm_infer_completion 1 "$prompt" 180 "$(select_agent_grammar_file)" '["<end_of_turn>"]' 2>/dev/null || true)"
+    else
+      prompt="$(build_agent_prompt "$goal" "$history")"
+      step_out="$(llm_with_lock taskset -c 6,7 llama-completion \
+        -m "$MODEL_FILE" \
+        -c "$CTX_SIZE" \
+        -n 120 \
+        -t 2 -tb 2 \
+        --temp 0 \
+        --repeat-penalty 1.1 \
+        --no-warmup \
+        -no-cnv \
+        --simple-io \
+        -p "$prompt" 2>/dev/null | tr -d '\r' | awk '
+        $0 ~ /^(<start_of_turn>)?[ \t]*model/ {
+          buf = ""; started = 1;
+          sub(/^(<start_of_turn>)?[ \t]*model[: \t]*/, "");
+          if (length($0) > 0) buf = buf $0 "\n";
+          next
+        }
+        started {
+          if (index($0, "[end of text]")) { sub(/ *\[end of text\].*/, ""); buf = buf $0 "\n"; exit }
+          buf = buf $0 "\n"
+        }
+        END { printf "%s", buf }
+      ' | sed '/./,$!d')"
+    fi
+
+    if [[ -z "$step_out" ]]; then
+      printf "%b⚠️ Модель не вернула шаг, повторяю...%b\n" "$C_YELLOW" "$C_RST" >&2
+      step=$((step + 1))
+      continue
+    fi
+
+    local parsed_fields=""
+    parsed_fields="$(qjs --std -e '
+      try {
+        const cleaned = String(scriptArgs[0] || "").trim().replace(/^```(?:json)?\s*/i, "").replace(/\s*```$/, "");
+        const o = JSON.parse(cleaned);
+        if (o && typeof o === "object" && o.action) {
+          const clean = (v) => String(v ?? "").replace(/[\t\r\n]+/g, " ");
+          const act = clean(o.action);
+          const th = clean(o.thought);
+          const arg = act === "RUN" ? clean(o.command) : act === "FINISH" ? clean(o.summary) : clean(o.path);
+          std.out.puts(`${act}\t${th}\t${arg}`);
+        }
+      } catch {}
+    ' "$step_out" 2>/dev/null || true)"
+    if [[ -n "$parsed_fields" ]]; then
+      IFS=$'\t' read -r act_type thought act_arg <<< "$parsed_fields"
+      case "$act_type" in
+        RUN|READ|FINISH) ;;
+        WRITE)
+          write_content="$(react_json_field "$step_out" "content")"
+          has_write_content=1
+          ;;
+        *) act_type="" ;;
+      esac
+    else
+      thought="$(printf '%s\n' "$step_out" | awk -F': *' '/^THOUGHT:/ { sub(/^THOUGHT:[ \t]*/, ""); print; exit }')"
+      act_type="$(parse_agent_action_type "$step_out")"
+      act_arg="$(parse_agent_action_arg "$step_out")"
+    fi
+
+    [[ -n "$thought" ]] && printf "💡 %bМысль:%b %s\n" "$C_BOLD" "$C_RST" "$thought" >&2
+    printf "⚡ %bДействие [ACTION]:%b %b%s%b %s\n" "$C_BOLD" "$C_RST" "$C_GREEN" "$act_type" "$C_RST" "$act_arg" >&2
+
+    if [[ -z "$act_type" ]]; then
+      printf "%b⚠️ Не удалось распознать тип действия (RUN/READ/WRITE/FINISH)%b\n" "$C_YELLOW" "$C_RST" >&2
+      hist_entries+=("Шаг ${step}: ${step_out}"$'\n'"OBSERVATION: Ошибка формата. Укажи RUN, READ, WRITE или FINISH.")
+      (( ${#hist_entries[@]} > 3 )) && hist_entries=("${hist_entries[@]: -3}")
+      history="$(printf '%s\n' "${hist_entries[@]}")"
+      step=$((step + 1))
+      continue
+    fi
+
+    if [[ "$act_type" == "FINISH" ]]; then
+      printf "\n%b%b✅ Задача выполнена! [FINISH]%b\n%s\n" "$C_BOLD" "$C_GREEN" "$C_RST" "$act_arg"
+      return 0
+    fi
+
+    local action_sig="${act_type} ${act_arg} ${write_content}"
+    if [[ "$action_sig" == "$prev_action" ]] && [[ -n "$prev_obs" ]]; then
+      if [[ "$prev_obs" =~ ^(ERROR:|Ошибка|🚨) ]] || [[ "$prev_obs" == *"Код ошибки:"* ]] || [[ "$prev_obs" == *"Команда завершилась с кодом ошибки"* ]]; then
+        local dup_err_obs="Повтор ошибочного или заблокированного действия (${act_type}) прерван. Выбери другой допустимый инструмент (RUN, READ или FINISH)."
+        printf "📋 %bНаблюдение:%b\n%s\n" "$C_CYAN" "$C_RST" "$dup_err_obs" >&2
+        hist_entries+=("Шаг ${step}: ACTION: ${act_type} ${act_arg}"$'\n'"OBSERVATION: ${dup_err_obs}")
+        (( ${#hist_entries[@]} > 3 )) && hist_entries=("${hist_entries[@]: -3}")
+        history="$(printf '%s\n' "${hist_entries[@]}")"
+        step=$((step + 1))
+        continue
+      fi
+      printf "\n%b%b✅ Задача выполнена! [FINISH — результат получен на предыдущем шаге]%b\n%s\n" "$C_BOLD" "$C_GREEN" "$C_RST" "$prev_obs"
+      return 0
+    fi
+
+    if [[ "$auto_confirm" != "1" ]]; then
+      printf "Выполнить действие? [y/N]: " >&2
+      local ans
+      read -r ans </dev/tty || ans="n"
+      if [[ "$ans" != "y" ]] && [[ "$ans" != "Y" ]]; then
+        printf "%b🛑 Действие отклонено пользователем. Остановка агента.%b\n" "$C_YELLOW" "$C_RST" >&2
+        return 1
+      fi
+    fi
+
+    local obs obs_short
+    if (( has_write_content == 1 )) && [[ "$act_type" == "WRITE" ]]; then
+      obs="$(exec_agent_action "WRITE" "$act_arg" "$write_content" 2>&1 || true)"
+    else
+      obs="$(exec_agent_action "$act_type" "$act_arg" 2>&1 || true)"
+    fi
+    prev_action="$action_sig"
+    prev_obs="$obs"
+    obs_short="$(printf '%s' "$obs" | qjs -m "$HOME/taskmgr/lib/agent_obs.js" format --max-lines=40 --max-chars=1500 --max-line-len=240)"
+
+    printf "📋 %bНаблюдение:%b\n%s\n" "$C_CYAN" "$C_RST" "$obs" >&2
+
+    local entry="Шаг ${step}:"$'\n'
+    [[ -n "$thought" ]] && entry+="THOUGHT: ${thought}"$'\n'
+    entry+="ACTION: ${act_type} ${act_arg}"$'\n'
+    entry+="OBSERVATION: ${obs_short}"$'\n'
+    entry+="(Результат получен. Если цель достигнута — вызови FINISH)"
+    hist_entries+=("$entry")
+    (( ${#hist_entries[@]} > 3 )) && hist_entries=("${hist_entries[@]: -3}")
+    history="$(printf '%s\n' "${hist_entries[@]}")"
+
+    step=$((step + 1))
+  done
+
+  printf "\n%b⏱️ Превышен лимит шагов (%s). Агент завершил работу.%b\n" "$C_YELLOW" "$max_steps" "$C_RST" >&2
+  return 0
+}
+
+#######################################
+# Выводит справку по командам группы 0g ai / microagy.
+#######################################
+print_help() {
+  cat << 'EOF'
+Использование: 0g ai COMMAND [ARGS...] [--flag=VALUE]
+               microagy [FLAGS] [QUESTION]
+
+Управление локальной моделью Google Gemma-3-1B и автономным агентом Termux на производительных ядрах (Kryo Gold).
+
+Команды:
+  ask QUESTION                      Задать прямой вопрос локальной модели (~4 сек)
+  decide QUESTION                   Принять быстрое решение (Decision-1 / Gemma-3-1B -> agy Flash)
+  triage [INPUT]                    Классифицировать нагрузку CPU/температуры (ignore | throttle_eco | kill)
+  key [API_KEY]                     Безопасно сохранить GEMINI_API_KEY с правами 0600 (stdin или аргумент)
+  chat                              Запустить интерактивный чат с локальной моделью
+  exec TASK                         Сгенерировать команду bash и предложить выполнить [y/N]
+  agent [GOAL] [--role=ROLE]        Запустить автономного ReAct-агента Termux (THOUGHT/ACTION)
+  spawn NAME GOAL [--role=ROLE]     Запустить локального ИИ-агента в фоновом режиме (0 облачных токенов)
+  daemon start|stop|status|slots    Управление резидентным демоном llama-server (Unix-сокет + KV-слоты)
+  roles                             Показать доступные профили (роли) локальных ИИ-агентов
+  train [SHARD|all]                 Скомпилировать KV-кэш для разделов знаний
+  status                            Показать статус модели, ядер Kryo Gold и разделов знаний
+  route QUESTION                    Показать, какой раздел знаний выберет маршрутизатор
+  sysprompt [SHARD]                 Вывести содержимое базы знаний
+
+Флаги:
+  --agent, -a                       Режим автономного агента (решение многошаговых задач)
+  --role=ROLE                       Роль локального агента: general, researcher, sysadmin, coder, auditor
+  --auto, -y                        Автоматическое подтверждение действий агента без запроса [y/N]
+  --max-steps=NUM                   Максимум шагов агента (по умолчанию: 5)
+  --exec, -x                        Режим генерации и запуска одиночной команды bash
+  --chat, --interactive, -i         Интерактивный режим чата или агента
+  --hybrid                          Разрешить эскалацию в быструю agy --print при низкой уверенности 1B
+  --cloud                           Принудительно получить быстрый вердикт через agy --print JSON
+  --local-only                      Запретить облачную эскалацию даже в режиме decide
+  --apply                           Выполнить безопасную команду 0g (для triage при throttle_eco)
+  --json, --format=json             Вывод в формате JSON (для decide / triage / daemon status)
+  --shard=SHARD, -s SHARD           Принудительно выбрать раздел знаний (termux, zerog, device, software, adb, codespeak)
+  --model=PRESET                    Пресет модели из ~/.config/zerog/models.ini (по умолчанию: fast-1b)
+  --no-daemon                       Отключить резидентный демон и использовать холодный llama-completion
+  --max-tokens=NUM, -n NUM          Максимум токенов ответа (по умолчанию: 160)
+  --status                          Показать статус модели и разделов
+  --train [SHARD|all]               Переобучить раздел(ы) знаний
+  --route QUESTION                  Проверить маршрутизацию вопроса
+  --sysprompt [SHARD]               Показать базу знаний
+  -h, --help                        Показать эту справку
+EOF
+}
+
+#######################################
+# Запускает интерактивный чат с локальной моделью.
+# Globals:
+#   FORCE_SHARD
+#   MAX_TOKENS
+#######################################
+#######################################
+# Собирает диалоговый системный промпт для интерактивного чата (UTF-8 безопасно,
+# без жёсткого экзаменационного правила «отвечай только Не знаю»).
+# Arguments:
+#   $1 - Имя раздела знаний (shard)
+# Outputs:
+#   Системный промпт на stdout
+#######################################
+build_chat_system_prompt() {
+  local sh_name="$1"
+  local sh_path
+  sh_path="$(shard_file "$sh_name")"
+  cat << 'EOF'
+Ты дружелюбный локальный ИИ-ассистент ZeroG (Google Gemma-3-1B) в Termux на смартфоне POCO X4 Pro 5G (Android 13, HyperOS, без root).
+Отвечай кратко, понятно и естественно на русском языке. На приветствия и вопросы «что ты знаешь?» отвечай развёрнуто: ты помогаешь по Termux, Linux CLI, Android/ADB, диагностике устройства и командам ZeroG (agy, 0g, md FILE.md для терминала, 0g web open для браузера).
+Если пользователь просит проверить систему, интернет или выполнить действие, подскажи точную команду (например: 0g system status, 0g system security-audit, 0g ai agent) или команду online прямо в этом чате.
+
+Справочные факты текущего раздела:
+EOF
+  if [[ -s "$sh_path" ]]; then
+    tail -n +2 "$sh_path" | head -n 35
+  fi
+}
+
+#######################################
+# Запускает интерактивный локальный чат (слот 1 демона или fallback).
+# Globals:
+#   FORCE_SHARD
+#   MAX_TOKENS
+#######################################
+run_interactive_chat() {
+  printf "%b%b🤖 Чат с локальной моделью (6 разделов знаний • слот KV 1 • команды: help, online, clear, exit)%b\n" "$C_BOLD" "$C_CYAN" "$C_RST"
+  local use_daemon=0
+  if [[ "${NO_DAEMON:-0}" != "1" ]] && declare -f llm_ensure_client_ready >/dev/null 2>&1; then
+    llm_ensure_client_ready "${MODEL_PRESET:-fast-1b}" && use_daemon=1
+  fi
+
+  local line sh_name history_json="[]" reply
+  while printf "\n%b%bВы > %b" "$C_BOLD" "$C_GREEN" "$C_RST" && IFS= read -r line; do
+    [[ -z "$line" ]] && continue
+    case "$line" in
+      exit|quit|выход|q) break ;;
+      clear|очистить)
+        history_json="[]"
+        printf "%bИстория диалога очищена.%b\n" "$C_CYAN" "$C_RST"
+        continue
+        ;;
+      help|\?)
+        printf "%bКоманды чата:%b\n" "$C_BOLD" "$C_RST"
+        printf "  online  — проверить интернет и вернуться в облачный agy\n"
+        printf "  clear   — очистить историю текущего диалога\n"
+        printf "  exit    — выйти из локального чата\n"
+        printf "Темы: Termux, Linux CLI, Android/ADB, ZeroG (0g), CodeSpeak, POCO X4 Pro 5G.\n"
+        continue
+        ;;
+      online|retry)
+        if curl -sfI --connect-timeout 3 -m 4 "https://connectivitycheck.gstatic.com/generate_204" >/dev/null 2>&1 || \
+           curl -sfI --connect-timeout 3 -m 4 "https://1.1.1.1" >/dev/null 2>&1; then
+          printf "%b✓ Интернет доступен! Переключаюсь обратно на облачный agy...%b\n" "$C_GREEN" "$C_RST"
+          exec "$HOME/.local/bin/agy"
+        else
+          printf "%b✗ Интернет по-прежнему недоступен. Продолжаем работу офлайн.%b\n" "$C_YELLOW" "$C_RST"
+        fi
+        continue
+        ;;
+    esac
+    sh_name="${FORCE_SHARD:-$(route_shard "$line")}"
+    [[ -s "$(shard_file "$sh_name")" ]] || sh_name="$DEFAULT_SHARD"
+    printf "%b[%s] Модель > %b" "$C_CYAN" "$sh_name" "$C_RST"
+
+    if (( use_daemon == 1 )); then
+      local sys_txt req_msgs
+      sys_txt="$(build_chat_system_prompt "$sh_name")"
+      req_msgs="$(qjs --std -e '
+        const [sysTxt, histRaw, userMsg] = scriptArgs;
+        let hist = [];
+        try { hist = JSON.parse(histRaw); } catch {}
+        if (hist.length > 8) hist = hist.slice(hist.length - 8);
+        const out = [{ role: "system", content: sysTxt }, ...hist, { role: "user", content: userMsg }];
+        console.log(JSON.stringify(out));
+      ' "$sys_txt" "$history_json" "$line")"
+      reply="$(llm_chat_completion 1 "$req_msgs" "$MAX_TOKENS" 2>/dev/null || true)"
+      if [[ -n "$reply" ]]; then
+        printf "%s\n" "$reply"
+        history_json="$(qjs --std -e '
+          const [histRaw, u, a] = scriptArgs;
+          let hist = [];
+          try { hist = JSON.parse(histRaw); } catch {}
+          hist.push({ role: "user", content: u }, { role: "assistant", content: a });
+          if (hist.length > 8) hist = hist.slice(hist.length - 8);
+          console.log(JSON.stringify(hist));
+        ' "$history_json" "$line" "$reply")"
+        continue
+      fi
+    fi
+    "$0" --no-daemon --shard="$sh_name" --max-tokens="$MAX_TOKENS" -- "$line"
+  done
+}
+
+#######################################
+# Выполняет одиночный локальный запрос Q&A (тёплый слот 0 или fallback llama-completion).
+# Arguments:
+#   $1 - Текст запроса
+#   $2 - Раздел знаний (shard)
+#   $3 - Лимит токенов
+# Outputs:
+#   Ответ модели на stdout
+#######################################
+run_local_ask() {
+  local user_query="$1"
+  local shard="$2"
+  local max_tok="$3"
+  local use_daemon=0
+
+  if [[ "${NO_DAEMON:-0}" != "1" ]] && [[ "${LLM_DAEMON:-auto}" != "0" ]] && declare -f llm_ensure_client_ready >/dev/null 2>&1; then
+    local slot_bin="${LLM_SLOT_SAVE_DIR:-}/kb-${shard}.bin"
+    local legacy_cache
+    legacy_cache="$(shard_cache "$shard")"
+    if llm_daemon_is_healthy || [[ "${LLM_DAEMON:-auto}" == "1" ]] || [[ -s "$slot_bin" ]] || [[ ! -s "$legacy_cache" ]]; then
+      if llm_ensure_client_ready "${MODEL_PRESET:-fast-1b}"; then
+        use_daemon=1
+      elif [[ -n "${MODEL_PRESET:-}" ]] && [[ "$MODEL_PRESET" != "fast-1b" ]]; then
+        err "Ошибка: недопустимый или недоступный пресет модели '$MODEL_PRESET'"
+        return 2
+      fi
+    fi
+  fi
+
+  if (( use_daemon == 0 )); then
+    if ! command -v llama-completion >/dev/null 2>&1; then
+      err "Ошибка: llama-completion (пакет llama-cpp) не установлен."
+      return 1
+    fi
+    if [[ ! -s "$MODEL_FILE" ]]; then
+      err "Ошибка: файл модели $MODEL_FILE отсутствует."
+      return 1
+    fi
+  fi
+
+  local full_prompt
+  full_prompt="$(kb_prefix "$shard")"$'\n\n'"В: ${user_query}<end_of_turn>
+<start_of_turn>model
+О:"
+
+  local raw_out=""
+  if (( use_daemon == 1 )); then
+    local slot_state="COLD"
+    if declare -f llm_slot_prepare_kb >/dev/null 2>&1; then
+      slot_state="$(llm_slot_prepare_kb "$shard" "$(shard_file "$shard")" 2>/dev/null || echo "COLD")"
+    fi
+    raw_out="$(llm_infer_completion 0 "$full_prompt" "$max_tok" "" '["<end_of_turn>","В:"]' 2>/dev/null \
+      | tr -d '\r' | sed -e '1s/^О: *//' -e '/^В:/,$d' -e '/^О:/,$d' | sed '/./,$!d' || true)"
+    if [[ -n "$raw_out" ]] && [[ "$slot_state" == "COLD" ]] && declare -f llm_slot_save >/dev/null 2>&1; then
+      if llm_slot_save 0 "kb-${shard}.bin"; then
+        printf '%s\n' "$shard" > "${LLM_RUNTIME_DIR}/slot0_key" 2>/dev/null || true
+      fi
+    fi
+  fi
+
+  if [[ -z "$raw_out" ]] && command -v llama-completion >/dev/null 2>&1 && [[ -s "$MODEL_FILE" ]]; then
+    ensure_trained "$shard"
+    raw_out="$(llm_with_lock run_engine "$shard" "$full_prompt" "$max_tok" "--prompt-cache-ro" 2>/dev/null | tr -d '\r' | awk '
+      $0 == "model" { buf = ""; started = 1; next }
+      started {
+        if (index($0, "[end of text]")) { sub(/ *\[end of text\].*/, ""); buf = buf $0 "\n"; exit }
+        buf = buf $0 "\n"
+      }
+      END { printf "%s", buf }
+    ' | sed -e '1s/^О: *//' -e '/^В:/,$d' -e '/^О:/,$d' | sed '/./,$!d' || true)"
+  fi
+
+  printf '%s' "$raw_out"
+  [[ -n "$raw_out" ]]
+}
+
+#######################################
+# Принимает быстрое решение Local-First: Gemma-3-1B -> agy --print при низкой уверенности.
+# Arguments:
+#   $1 - Вопрос/задача
+#   $2 - Режим (decide|ask|exec)
+#   $3 - Раздел знаний
+#   $4 - Макс токенов для локального прохода
+#   $5 - Формат вывода (text|json)
+#   $6 - Локальный режим без облака (0|1)
+#   $7 - Принудительный вызов облака (0|1)
+#######################################
+run_hybrid_decision() {
+  local user_query="$1"
+  local hyb_mode="${2:-decide}"
+  local shard="${3:-termux}"
+  local max_tok="${4:-160}"
+  local out_fmt="${5:-text}"
+  local local_only="${6:-0}"
+  local force_cloud="${7:-0}"
+
+  local pre_routed="false" pre_out_tok=0 pre_target="" pre_conf=0
+  if (( local_only == 0 )) && (( force_cloud == 0 )) && [[ "$hyb_mode" == "decide" ]] && declare -f llm_decision1_preroute >/dev/null 2>&1; then
+    local pre_json=""
+    pre_json="$(llm_decision1_preroute "$user_query" 2>/dev/null || true)"
+    if [[ -n "$pre_json" ]]; then
+      pre_routed="true"
+      local pre_shard="" pre_row=""
+      pre_row="$(qjs --std -e '
+        try {
+          const o = JSON.parse(scriptArgs[0]);
+          const clean = (v) => String(v ?? "").replace(/[\t\r\n]+/g, "");
+          console.log([Number(o.total_output_tokens) || 0, clean(o.route_target), Number(o.target_confidence) || 0, clean(o.shard)].join("\t"));
+        } catch {}
+      ' "$pre_json" 2>/dev/null || true)"
+      IFS=$'\t' read -r pre_out_tok pre_target pre_conf pre_shard <<< "$pre_row"
+      pre_out_tok="${pre_out_tok:-0}"
+      pre_conf="${pre_conf:-0}"
+      if [[ -n "$pre_shard" ]] && [[ -s "$(shard_file "$pre_shard")" ]]; then
+        shard="$pre_shard"
+      fi
+    fi
+  fi
+
+  if [[ "$pre_target" == "cloud_answer" ]] && (( local_only == 0 )) && declare -f llm_cloud_decide >/dev/null 2>&1; then
+    local ct0 ct1 cloud_direct_json=""
+    ct0="$(llm_hybrid_now_ms)"
+    cloud_direct_json="$(llm_cloud_decide "$user_query" "gemini-decision-1 routed to cloud (confidence=${pre_conf})" "$hyb_mode" || true)"
+    ct1="$(llm_hybrid_now_ms)"
+    if [[ -n "$cloud_direct_json" ]]; then
+      local c_ms=$(( ct1 - ct0 ))
+      (( c_ms < 0 )) && c_ms=0
+      llm_hybrid_record_stat "cloud" "$c_ms"
+      local wrapped_cloud=""
+      wrapped_cloud="$(qjs --std -e '
+        const [cRaw, shard, outTok, ms] = scriptArgs;
+        const c = JSON.parse(cRaw);
+        console.log(JSON.stringify({
+          source: "cloud",
+          engine: c.model,
+          escalated: true,
+          fallback: null,
+          shard,
+          local_reason: "decision1_cloud_route",
+          decision1_pre_routed: true,
+          decision1_output_tokens: parseInt(outTok, 10) || 0,
+          route: c.route,
+          confidence: c.confidence,
+          action: c.action,
+          reason: c.reason,
+          answer: c.answer,
+          local_ms: 0,
+          cloud_ms: c.duration_ms || parseInt(ms, 10) || 0,
+          usage: c.usage || null
+        }));
+      ' "$cloud_direct_json" "$shard" "$pre_out_tok" "$c_ms")"
+      if [[ "$out_fmt" == "json" ]]; then
+        printf '%s\n' "$wrapped_cloud"
+      else
+        qjs --std -e '
+          const r = JSON.parse(scriptArgs[0]);
+          std.err.puts(`⚡ [Cloud ${r.engine} (Decision-1 pre-route) • ${r.cloud_ms} мс • ${r.action}]\n`);
+          std.out.puts(String(r.answer || "") + "\n");
+        ' "$wrapped_cloud"
+      fi
+      return 0
+    fi
+  fi
+
+  local l_t0=0 l_t1=0 local_ms=0 local_ans=""
+  if (( force_cloud == 0 )); then
+    l_t0="$(llm_hybrid_now_ms)"
+    local_ans="$(run_local_ask "$user_query" "$shard" "$max_tok" 2>/dev/null || true)"
+    l_t1="$(llm_hybrid_now_ms)"
+    local_ms=$(( l_t1 - l_t0 ))
+    (( local_ms < 0 )) && local_ms=0
+  fi
+
+  if (( local_only == 1 )) || ! declare -f llm_hybrid_decide_from_local >/dev/null 2>&1; then
+    [[ -n "$local_ans" ]] || { err "Ошибка: локальная модель не вернула ответ (--local-only)."; return 1; }
+    if declare -f llm_hybrid_record_stat >/dev/null 2>&1; then
+      llm_hybrid_record_stat "local" "$local_ms"
+    fi
+    if [[ "$out_fmt" == "json" ]]; then
+      qjs --std -e '
+        const [ans, shard, ms] = scriptArgs;
+        console.log(JSON.stringify({source:"local",engine:"gemma-3-1b-it",escalated:false,fallback:null,shard,route:"local",confidence:0.85,action:"answer",reason:"local_only",answer:ans,local_ms:parseInt(ms,10)||0,cloud_ms:0}));
+      ' "$local_ans" "$shard" "$local_ms"
+    else
+      printf "%s\n" "$local_ans"
+    fi
+    return 0
+  fi
+
+  local res_json=""
+  res_json="$(llm_hybrid_decide_from_local "$user_query" "$local_ans" "$local_ms" "$hyb_mode" "$shard" "$force_cloud" 2>/dev/null || true)"
+  if [[ -z "$res_json" ]]; then
+    err "Ошибка: ни локальная модель, ни agy --print не вернули решение."
+    return 1
+  fi
+
+  if [[ "$pre_routed" == "true" ]]; then
+    res_json="$(qjs --std -e '
+      const r = JSON.parse(scriptArgs[0]);
+      r.decision1_pre_routed = true;
+      r.decision1_output_tokens = parseInt(scriptArgs[1], 10) || 0;
+      console.log(JSON.stringify(r));
+    ' "$res_json" "$pre_out_tok" 2>/dev/null || printf '%s' "$res_json")"
+  fi
+
+  if [[ "$out_fmt" == "json" ]]; then
+    printf '%s\n' "$res_json"
+  elif [[ "$hyb_mode" == "decide" ]]; then
+    qjs --std -e '
+      const r = JSON.parse(scriptArgs[0]);
+      if (r.source === "cloud") {
+        std.err.puts(`⚡ [Cloud ${r.engine} • ${r.cloud_ms} мс • ${r.action} (${r.reason})]\n`);
+      } else if (r.fallback === "local_offline") {
+        std.err.puts(`📴 [Offline Local Fallback ${r.engine} • ${r.local_ms} мс]\n`);
+      } else {
+        std.err.puts(`🏠 [Local ${r.engine} • ${r.local_ms} мс • shard=${r.shard}]\n`);
+      }
+      std.out.puts(String(r.answer || "") + "\n");
+    ' "$res_json"
+  else
+    qjs --std -e 'const r=JSON.parse(scriptArgs[0]); std.out.puts(String(r.answer||""));' "$res_json"
+  fi
+}
+
+#######################################
+# Точка входа скрипта microagy.
+# Arguments:
+#   $@ - Аргументы командной строки
+#######################################
+main() {
+  MAX_TOKENS=160
+  EXEC_MODE=0
+  AGENT_MODE=0
+  AGENT_AUTO=0
+  AGENT_MAX_STEPS=5
+  AGENT_ROLE="general"
+  FORCE_SHARD=""
+  MODEL_PRESET="fast-1b"
+  NO_DAEMON=0
+  OUTPUT_FORMAT="text"
+  DECIDE_MODE=0
+  HYBRID_MODE=0
+  FORCE_CLOUD=0
+  LOCAL_ONLY=0
+  TRIAGE_MODE=0
+  APPLY_ACTION=0
+  local interactive_flag=0
+  local subcmd=""
+
+  # Обработка подкоманды первого уровня (ask, decide, triage, key, chat, exec, agent, spawn, roles, train, status, route, sysprompt)
+  case "${1:-}" in
+    ask)
+      shift
+      ;;
+    decide)
+      DECIDE_MODE=1
+      HYBRID_MODE=1
+      shift
+      ;;
+    triage)
+      TRIAGE_MODE=1
+      shift
+      ;;
+    key)
+      shift
+      subcmd="key"
+      ;;
+    chat)
+      interactive_flag=1
+      shift
+      ;;
+    exec)
+      EXEC_MODE=1
+      shift
+      ;;
+    agent)
+      AGENT_MODE=1
+      shift
+      ;;
+    spawn)
+      shift
+      subcmd="spawn"
+      ;;
+    daemon)
+      shift
+      subcmd="daemon"
+      ;;
+    roles|--roles|--list-roles)
+      shift
+      subcmd="roles"
+      ;;
+    train|--train)
+      shift
+      subcmd="train"
+      ;;
+    status|--status)
+      shift
+      subcmd="status"
+      ;;
+    route|--route)
+      shift
+      subcmd="route"
+      ;;
+    sysprompt|--sysprompt)
+      shift
+      subcmd="sysprompt"
+      ;;
+  esac
+
+  local args=()
+  while (( $# > 0 )); do
+    case "$1" in
+      -h|--help|help)
+        print_help
+        exit 0
+        ;;
+      --status)
+        subcmd="status"
+        shift
+        ;;
+      --sysprompt)
+        subcmd="sysprompt"
+        shift
+        ;;
+      --json|--format=json)
+        OUTPUT_FORMAT="json"
+        shift
+        ;;
+      --format=*)
+        OUTPUT_FORMAT="${1#*=}"
+        shift
+        ;;
+      --hybrid)
+        HYBRID_MODE=1
+        shift
+        ;;
+      --cloud)
+        FORCE_CLOUD=1
+        HYBRID_MODE=1
+        shift
+        ;;
+      --local-only)
+        LOCAL_ONLY=1
+        shift
+        ;;
+      --apply)
+        APPLY_ACTION=1
+        shift
+        ;;
+      --route)
+        subcmd="route"
+        shift
+        ;;
+      --route=*)
+        subcmd="route"
+        args+=("${1#*=}")
+        shift
+        ;;
+      --train)
+        subcmd="train"
+        shift
+        ;;
+      --shard=*)
+        FORCE_SHARD="${1#*=}"
+        validate_shard_name "$FORCE_SHARD"
+        shift
+        ;;
+      --shard)
+        [[ $# -ge 2 ]] || { err "Ошибка: укажите имя раздела после $1"; exit 2; }
+        validate_shard_name "$2"
+        FORCE_SHARD="$2"
+        shift 2
+        ;;
+      --model=*)
+        MODEL_PRESET="${1#*=}"
+        shift
+        ;;
+      --model)
+        [[ $# -ge 2 ]] || { err "Ошибка: укажите имя пресета после $1"; exit 2; }
+        MODEL_PRESET="$2"
+        shift 2
+        ;;
+      --no-daemon)
+        NO_DAEMON=1
+        export LLM_DAEMON=0
+        shift
+        ;;
+      -s)
+        warn_deprecated "-s" "--shard=SHARD"
+        [[ $# -ge 2 ]] || { err "Ошибка: укажите имя раздела после $1"; exit 2; }
+        validate_shard_name "$2"
+        FORCE_SHARD="$2"
+        shift 2
+        ;;
+      --max-tokens=*|--tokens=*)
+        MAX_TOKENS="${1#*=}"
+        shift
+        ;;
+      --max-tokens|--tokens)
+        [[ $# -ge 2 ]] || { err "Ошибка: укажите число токенов после $1"; exit 2; }
+        MAX_TOKENS="$2"
+        shift 2
+        ;;
+      -n)
+        [[ $# -ge 2 ]] || { err "Ошибка: укажите число токенов после $1"; exit 2; }
+        MAX_TOKENS="$2"
+        shift 2
+        ;;
+      --exec)
+        EXEC_MODE=1
+        shift
+        ;;
+      -x)
+        warn_deprecated "-x" "0g ai exec TASK"
+        EXEC_MODE=1
+        shift
+        ;;
+      --agent)
+        AGENT_MODE=1
+        shift
+        ;;
+      -a)
+        warn_deprecated "-a" "0g ai agent [GOAL]"
+        AGENT_MODE=1
+        shift
+        ;;
+      --auto)
+        AGENT_AUTO=1
+        shift
+        ;;
+      -y)
+        warn_deprecated "-y" "--auto"
+        AGENT_AUTO=1
+        shift
+        ;;
+      --max-steps=*)
+        AGENT_MAX_STEPS="${1#*=}"
+        shift
+        ;;
+      --max-steps)
+        [[ $# -ge 2 ]] || { err "Ошибка: укажите число шагов после $1"; exit 2; }
+        AGENT_MAX_STEPS="$2"
+        shift 2
+        ;;
+      --role=*)
+        AGENT_ROLE="${1#*=}"
+        validate_agent_role "$AGENT_ROLE"
+        shift
+        ;;
+      --role)
+        [[ $# -ge 2 ]] || { err "Ошибка: укажите роль после $1"; exit 2; }
+        AGENT_ROLE="$2"
+        validate_agent_role "$AGENT_ROLE"
+        shift 2
+        ;;
+      --roles|--list-roles)
+        subcmd="roles"
+        shift
+        ;;
+      --chat|--interactive)
+        interactive_flag=1
+        shift
+        ;;
+      -i)
+        warn_deprecated "-i" "0g ai chat"
+        interactive_flag=1
+        shift
+        ;;
+      --)
+        shift
+        while (( $# > 0 )); do
+          args+=("$1")
+          shift
+        done
+        break
+        ;;
+      -*)
+        err "Неизвестный флаг: $1"
+        print_help >&2
+        exit 2
+        ;;
+      *)
+        args+=("$1")
+        shift
+        ;;
+    esac
+  done
+
+  case "$subcmd" in
+    status)
+      print_status
+      exit 0
+      ;;
+    roles)
+      print_agent_roles
+      exit 0
+      ;;
+    spawn)
+      local sp_name="${args[0]:-}"
+      local sp_goal="${args[*]:1}"
+      spawn_background_agent "$sp_name" "$sp_goal"
+      exit $?
+      ;;
+    daemon)
+      local d_act="${args[0]:-status}"
+      local d_fmt="${OUTPUT_FORMAT:-text}"
+      local extra_idx=1
+      while (( extra_idx < ${#args[@]} )); do
+        case "${args[$extra_idx]}" in
+          --json) d_fmt="json" ;;
+        esac
+        extra_idx=$((extra_idx + 1))
+      done
+      case "$d_act" in
+        start) llm_daemon_start ;;
+        stop) llm_daemon_stop ;;
+        status) llm_daemon_status "$d_fmt" ;;
+        slots) llm_daemon_slots ;;
+        *)
+          err "Неизвестная команда daemon: $d_act (ожидается start|stop|status|slots)"
+          exit 2
+          ;;
+      esac
+      exit $?
+      ;;
+    sysprompt)
+      local target_sh="${FORCE_SHARD:-${args[0]:-}}"
+      if [[ -n "$target_sh" ]]; then
+        cat "$(shard_file "$target_sh")"
+      else
+        local s
+        for s in $(list_shards); do
+          cat "$(shard_file "$s")"
+          echo ""
+        done
+      fi
+      exit 0
+      ;;
+    route)
+      route_shard "${args[*]:-}"
+      exit 0
+      ;;
+    train)
+      [[ -s "$MODEL_FILE" ]] || { err "Ошибка: нет модели $MODEL_FILE"; exit 1; }
+      local train_target="${FORCE_SHARD:-${args[0]:-all}}"
+      train_kb "$train_target"
+      exit $?
+      ;;
+    key)
+      if declare -f llm_save_gemini_api_key >/dev/null 2>&1 && llm_save_gemini_api_key "${args[0]:-}"; then
+        printf "%b✓ Ключ GEMINI_API_KEY сохранён с правами 0600 в %s.%b\n" "$C_GREEN" "$LLM_GEMINI_KEY_FILE" "$C_RST"
+        exit 0
+      else
+        err "Не удалось сохранить GEMINI_API_KEY (передайте ключ аргументом или через stdin)."
+        exit 2
+      fi
+      ;;
+  esac
+
+  if (( interactive_flag == 1 )); then
+    if (( AGENT_MODE == 1 )); then
+      run_interactive_agent
+    else
+      run_interactive_chat
+    fi
+    exit 0
+  fi
+
+  local user_query="${args[*]:-}"
+  local piped_input=""
+  if [[ -p /dev/stdin ]] || [[ -f /dev/stdin ]]; then
+    piped_input="$(timeout 0.2 head -c 1500 2>/dev/null || true)"
+  fi
+
+  if (( AGENT_MODE == 1 )); then
+    if [[ -z "$user_query" ]] && [[ -z "$piped_input" ]]; then
+      if [[ -t 0 ]] && [[ -t 1 ]]; then
+        run_interactive_agent
+        exit 0
+      else
+        err "Ошибка: укажите цель задачи для агента (например: 0g ai agent 'проверь свободное место') или запустите в интерактивном терминале (--interactive)"
+        exit 2
+      fi
+    fi
+    run_agent_loop "${user_query:-$piped_input}"
+    exit $?
+  fi
+
+  if (( TRIAGE_MODE == 1 )); then
+    local tri_res=""
+    tri_res="$(llm_triage_decide "${user_query:-$piped_input}" "$APPLY_ACTION")" || exit $?
+    if [[ "$OUTPUT_FORMAT" == "json" ]]; then
+      printf '%s\n' "$tri_res"
+    else
+      qjs --std -e '
+        const r = JSON.parse(scriptArgs[0]);
+        std.out.puts(`🩺 [Triage • ${r.source} • latency=${r.latency_ms} мс • confidence=${r.confidence}]\n`);
+        std.out.puts(`• Решение:     ${r.action_required} (severity=${r.severity})\n`);
+        std.out.puts(`• Команда:     ${r.recommended_command}\n`);
+        std.out.puts(`• Применено:   ${r.applied} (${r.apply_note})\n`);
+      ' "$tri_res"
+    fi
+    exit 0
+  fi
+
+  if (( DECIDE_MODE == 1 )) && [[ -z "$user_query" ]] && [[ -z "$piped_input" ]]; then
+    err "Ошибка: укажите запрос для принятия решения (например: 0g ai decide 'почему не открывается порт 8080?')"
+    exit 2
+  fi
+
+  if [[ -z "$user_query" ]] && [[ -z "$piped_input" ]]; then
+    print_status
+    echo ""
+    print_help
+    exit 0
+  fi
+
+  if [[ -n "$piped_input" ]]; then
+    user_query="${user_query:-Разбери этот вывод}
+Вывод команды:
+${piped_input}"
+  fi
+  if (( EXEC_MODE == 1 )); then
+    user_query="Напиши ТОЛЬКО одну команду bash, без пояснений: ${user_query}"
+  fi
+
+  local shard="${FORCE_SHARD:-$(route_shard "$user_query")}"
+  [[ -s "$(shard_file "$shard")" ]] || shard="$DEFAULT_SHARD"
+
+  if (( DECIDE_MODE == 1 )); then
+    run_hybrid_decision "$user_query" "decide" "$shard" "$MAX_TOKENS" "$OUTPUT_FORMAT" "$LOCAL_ONLY" "$FORCE_CLOUD"
+    exit $?
+  fi
+
+  local raw_out=""
+  if (( HYBRID_MODE == 1 )) && (( EXEC_MODE == 0 )); then
+    run_hybrid_decision "$user_query" "ask" "$shard" "$MAX_TOKENS" "$OUTPUT_FORMAT" "$LOCAL_ONLY" "$FORCE_CLOUD"
+    exit $?
+  elif (( HYBRID_MODE == 1 )) && (( EXEC_MODE == 1 )); then
+    raw_out="$(run_hybrid_decision "$user_query" "exec" "$shard" "$MAX_TOKENS" "text" "$LOCAL_ONLY" "$FORCE_CLOUD")" || exit $?
+  else
+    raw_out="$(run_local_ask "$user_query" "$shard" "$MAX_TOKENS")" || exit $?
+  fi
+
+  if (( EXEC_MODE == 1 )); then
+    local cmd_line
+    cmd_line="$(printf "%s\n" "$raw_out" | sed -e 's/^```[a-z]*//' -e 's/`//g' | awk 'NF {print; exit}')"
+    printf "%b%b⚡ Предложенная команда:%b %b%b%s%b\n" \
+      "$C_BOLD" "$C_YELLOW" "$C_RST" "$C_BOLD" "$C_GREEN" "$cmd_line" "$C_RST"
+    if is_dangerous_cmd "$cmd_line"; then
+      err "🚨 ОПАСНАЯ КОМАНДА ЗАБЛОКИРОВАНА (защита от удаления системных/домашних файлов)."
+      exit 1
+    fi
+    printf "Выполнить? [y/N]: "
+    local ans
+    read -r ans </dev/tty || ans="n"
+    if [[ "$ans" == "y" ]] || [[ "$ans" == "Y" ]]; then
+      eval "$cmd_line"
+    fi
+  else
+    printf "%s\n" "$raw_out"
+  fi
+}
+
+if [[ "${1:-}" == "--source-only" ]]; then
+  return 0 2>/dev/null || exit 0
+fi
+
+main "$@"
