@@ -1,0 +1,28 @@
+{
+  "version": "0.1.0",
+  "profile_name": "spindle_local",
+  "projectPath": "/data/data/com.termux/files/home/zerog-termux",
+  "specs": [
+    "specs/main.cs.md",
+    "specs/local_llm_v2.cs.md",
+    "specs/security_distribution.cs.md"
+  ],
+  "requirements_file": "specs/requirements.json",
+  "whitelisted_files": [
+    "install.sh",
+    "core/device-probe.sh",
+    "README.md",
+    "bin/0g",
+    "bin/tm",
+    "bin/microagy",
+    "bin/agy-doctor",
+    "lib/phone_sec.sh",
+    "lib/procinfo.sh",
+    "lib/gh_client.js",
+    "lib/llm_daemon.sh",
+    "lib/llm_router.js",
+    "mcp/server.js",
+    "viewer/update_meta.sh",
+    "tests/test_zerog_distro.sh"
+  ]
+}
