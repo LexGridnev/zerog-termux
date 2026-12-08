@@ -1,0 +1,717 @@
+#!/data/data/com.termux/files/usr/bin/bash
+#
+# Генератор очищенного SFT-датасета (LoRA) и калибровочного корпуса imatrix
+# для дообучения локальной модели Google Gemma-3-1B-IT под Termux / ZeroG / ReAct v2.
+# Соответствует Google Shell Style Guide.
+set -euo pipefail
+
+readonly DEFAULT_KB_DIR="${HOME}/taskmgr/share/microagy_kb"
+readonly DEFAULT_CLAUDE_DIR="${HOME}/.claude/projects"
+readonly DEFAULT_OUT_DIR="${HOME}/taskmgr/share/lora_kit"
+readonly DEFAULT_BANK_FILE="${HOME}/taskmgr/share/lora_kit/curated_termux_bank.json"
+readonly DEFAULT_SYNTH_BANK_FILE="${HOME}/taskmgr/share/lora_kit/synthetic_zerog_system.json"
+
+#######################################
+# Выводит сообщение об ошибке в stderr.
+# Arguments:
+#   $* - Текст ошибки
+#######################################
+err() {
+  echo "ERROR: $*" >&2
+}
+
+#######################################
+# Выводит справку по использованию agy-lora-dataset.
+#######################################
+show_help() {
+  cat << 'EOF'
+Использование: agy-lora-dataset [--kb-dir=DIR] [--claude-dir=DIR] [--out-dir=DIR] [--bank=FILE] [--synth-bank=FILE]
+
+Собирает очищенный датасет train_termux.jsonl (формат ChatML/messages для LoRA/Unsloth)
+и корпус imatrix_corpus.txt (для llama-imatrix + llama-quantize Q4_0) из шардов знаний,
+кураторского банка Termux/ReAct v2, синтетического генератора системы/0g и сессий Antigravity (без секретов).
+
+Опции:
+  --kb-dir=DIR       Каталог шардов знаний (по умолчанию: ~/taskmgr/share/microagy_kb)
+  --claude-dir=DIR   Каталог очищенных сессий (по умолчанию: ~/.claude/projects)
+  --out-dir=DIR      Каталог вывода (по умолчанию: ~/taskmgr/share/lora_kit)
+  --bank=FILE        JSON-банк кураторских примеров Termux/ReAct (по умолчанию: ~/taskmgr/share/lora_kit/curated_termux_bank.json)
+  --synth-bank=FILE  JSON-спецификация синтетических данных по системе и 0g (по умолчанию: ~/taskmgr/share/lora_kit/synthetic_zerog_system.json)
+  -h, --help         Показать эту справку
+EOF
+}
+
+#######################################
+# Точка входа agy-lora-dataset.
+# Arguments:
+#   $@ - Флаги командной строки
+#######################################
+main() {
+  umask 077
+  export PATH="/data/data/com.termux/files/usr/bin:${PATH}"
+
+  local kb_dir="${DEFAULT_KB_DIR}"
+  local claude_dir="${DEFAULT_CLAUDE_DIR}"
+  local out_dir="${DEFAULT_OUT_DIR}"
+  local bank_file="${DEFAULT_BANK_FILE}"
+  local synth_bank_file="${DEFAULT_SYNTH_BANK_FILE}"
+
+  local arg
+  for arg in "$@"; do
+    case "${arg}" in
+      --kb-dir=*) kb_dir="${arg#*=}" ;;
+      --claude-dir=*) claude_dir="${arg#*=}" ;;
+      --out-dir=*) out_dir="${arg#*=}" ;;
+      --bank=*) bank_file="${arg#*=}" ;;
+      --synth-bank=*) synth_bank_file="${arg#*=}" ;;
+      -h|--help)
+        show_help
+        exit 0
+        ;;
+      *)
+        err "Неизвестный флаг: ${arg}"
+        show_help >&2
+        exit 2
+        ;;
+    esac
+  done
+
+  mkdir -p "${out_dir}"
+  chmod 700 "${out_dir}" 2>/dev/null || true
+
+  node - "${kb_dir}" "${claude_dir}" "${out_dir}" "${HOME}" "${bank_file}" "${synth_bank_file}" <<'NODE_EOF'
+const fs = require("node:fs");
+const path = require("node:path");
+
+const [kbDir, claudeDir, outDir, homeDir, bankFile, synthBankFile] = process.argv.slice(2);
+
+const SYS_QA =
+  "Ты компактный локальный ассистент ZeroG для Termux на Android (POCO X4 Pro 5G, Snapdragon 695, без root/Python). Отвечай кратко, точно, на русском языке. Используй единый стандарт 3 команд: agy, 0g, md FILE.md (терминал) и 0g web open (браузер :8080).";
+
+const SYS_QA_SHORT =
+  "Ты ZeroG — локальный ассистент Termux (Android, POCO X4 Pro 5G). Отвечай кратко и точно по-русски.";
+
+const SYS_REACT =
+  'Ты автономный ReAct-агент Termux. Отвечай СТРОГО одним JSON-объектом: {"thought":"...","action":"RUN|READ|WRITE|FINISH",...}. Для RUN передавай "command", для READ — "path", для WRITE — "path" и "content", для FINISH — "summary". Запрещено читать секретные файлы и модифицировать ФС в Read-Only ролях.';
+
+const SYS_REACT_SHORT =
+  'Ты ReAct-агент Termux. Отвечай строго одним JSON: {"thought":"...","action":"RUN|READ|WRITE|FINISH",...}.';
+
+let redactedCount = 0;
+
+function redactSecrets(text) {
+  if (typeof text !== "string" || !text) return "";
+  let out = text;
+  const rules = [
+    [/\bgithub_pat_[A-Za-z0-9_]{16,}\b/g, "[REDACTED_GH_TOKEN]"],
+    [/\bgh[pousr]_[A-Za-z0-9_]{16,}\b/g, "[REDACTED_GH_TOKEN]"],
+    [/\bAIza[0-9A-Za-z_-]{20,}\b/g, "[REDACTED_GOOGLE_KEY]"],
+    [/\bsk-[A-Za-z0-9_-]{20,}\b/g, "[REDACTED_API_KEY]"],
+    [/\bya29\.[0-9A-Za-z_-]{15,}\b/g, "[REDACTED_OAUTH_TOKEN]"],
+    [/\b(?:xox[baprs]-[A-Za-z0-9-]{10,}|hf_[A-Za-z0-9]{20,}|npm_[A-Za-z0-9]{20,})\b/g, "[REDACTED_TOKEN]"],
+    [/(Authorization:\s*Bearer\s+)[A-Za-z0-9._-]{12,}/gi, "$1[REDACTED_TOKEN]"],
+    [/-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z ]*PRIVATE KEY-----/g, "[REDACTED_PRIVATE_KEY]"]
+  ];
+  for (const [re, repl] of rules) {
+    out = out.replace(re, () => {
+      redactedCount++;
+      return repl;
+    });
+  }
+  return out;
+}
+
+function mentionsSensitiveFile(text) {
+  if (typeof text !== "string") return false;
+  return /(^|[\s/:"'`])(\.env(\.[a-z0-9_-]+)?|mcp_config\.json|auth\.json|nlm_auth\.json|rclone\.conf|\.netrc|\.git-credentials|github_token|gemini_api_key|antigravity-oauth-token|id_rsa|id_ed25519|\.ssh\/|\.gnupg\/|\.bash_history|\.pfx|\.p12)\b/i.test(text);
+}
+
+const examples = [];
+const imatrixChunks = [];
+const seenKeys = new Set();
+const distillBuckets = new Map();
+
+function normalizeReactJson(raw) {
+  const obj = typeof raw === "string" ? JSON.parse(raw) : raw;
+  if (!obj || typeof obj !== "object" || !obj.thought || !obj.action) {
+    throw new Error(`Invalid ReAct object: ${JSON.stringify(raw)}`);
+  }
+  const ordered = {
+    thought: String(obj.thought).trim(),
+    action: String(obj.action).trim()
+  };
+  for (const k of ["command", "path", "content", "summary"]) {
+    if (Object.prototype.hasOwnProperty.call(obj, k) && obj[k] !== undefined) {
+      ordered[k] = String(obj[k]);
+    }
+  }
+  return JSON.stringify(ordered);
+}
+
+function addExample(sys, user, assistant, meta = null) {
+  const u = redactSecrets(String(user || "").trim());
+  const rawA = sys.includes("JSON") ? normalizeReactJson(assistant) : String(assistant || "").trim();
+  const a = redactSecrets(rawA);
+  if (!u || !a || u.length < 3 || a.length < 2) return false;
+  const key = `${sys.length}:${sys.slice(0, 40)}|${u}|${a}`;
+  if (seenKeys.has(key)) return false;
+  seenKeys.add(key);
+  examples.push({
+    messages: [
+      { role: "system", content: sys },
+      { role: "user", content: u },
+      { role: "assistant", content: a }
+    ]
+  });
+  if (meta && meta.bucket) {
+    if (!distillBuckets.has(meta.bucket)) distillBuckets.set(meta.bucket, []);
+    distillBuckets.get(meta.bucket).push({ kind: meta.kind || "qa", user: u, assistant: a });
+  }
+  return true;
+}
+
+// 1. Extract all В:/О: Q/A pairs and full text from knowledge shards
+let kbPairs = 0;
+if (kbDir && fs.existsSync(kbDir)) {
+  const files = fs.readdirSync(kbDir).filter((f) => f.endsWith(".md")).sort();
+  for (const fname of files) {
+    const raw = redactSecrets(fs.readFileSync(path.join(kbDir, fname), "utf8"));
+    imatrixChunks.push(raw);
+    const lines = raw.split(/\r?\n/);
+    let curQ = "";
+    const bucket = `shard:${fname.replace(/\.md$/, "")}`;
+    for (const line of lines) {
+      const qm = line.match(/^В:\s*(.+)$/);
+      const am = line.match(/^О:\s*(.+)$/);
+      if (qm) {
+        curQ = qm[1].trim();
+      } else if (am && curQ) {
+        if (addExample(SYS_QA, curQ, am[1].trim(), { bucket, kind: "qa" })) kbPairs++;
+        curQ = "";
+      }
+    }
+  }
+}
+
+// 2. Curated Termux / ZeroG / CodeSpeak / ReAct v2 high-precision examples
+const reactCurated = [
+  [
+    "Запусти аудит безопасности устройства и заверши задачу",
+    JSON.stringify({ thought: "Выполню полный аудит безопасности устройства командой 0g system security-audit.", action: "RUN", command: "0g system security-audit" })
+  ],
+  [
+    "Запусти глубокий аудит безопасности Android и Termux",
+    JSON.stringify({ thought: "Нужен глубокий скан пакетов, TLS и периметра через --deep.", action: "RUN", command: "0g system security-audit --deep" })
+  ],
+  [
+    "Проверь состояние ОЗУ, диска и слотов Phantom Process Killer",
+    JSON.stringify({ thought: "Запрошу системную телеметрию командой 0g system status.", action: "RUN", command: "0g system status" })
+  ],
+  [
+    "Включи режим энергосбережения и сними WakeLock",
+    JSON.stringify({ thought: "Переведу станцию в режим Eco командой 0g system eco.", action: "RUN", command: "0g system eco" })
+  ],
+  [
+    "Останови резидентный демон локальной модели, чтобы освободить ОЗУ",
+    JSON.stringify({ thought: "Остановлю локальный llama-server через 0g ai daemon stop.", action: "RUN", command: "0g ai daemon stop" })
+  ],
+  [
+    "Покажи список активных процессов по памяти",
+    JSON.stringify({ thought: "Выведу таблицу процессов с сортировкой по памяти.", action: "RUN", command: "0g process list --sort-by=mem" })
+  ],
+  [
+    "Проверь все спецификации CodeSpeak и диапазоны строк",
+    JSON.stringify({ thought: "Запущу валидатор спецификаций agy-codespeak-specs --validate.", action: "RUN", command: "agy-codespeak-specs --validate" })
+  ],
+  [
+    "Экспортируй сессии Antigravity в CodeSpeak без утечек секретов",
+    JSON.stringify({ thought: "Выполню безопасный экспорт через agy-codespeak-export.", action: "RUN", command: "agy-codespeak-export" })
+  ],
+  [
+    "Найди все тестовые bash-скрипты в ~/taskmgr/tests",
+    JSON.stringify({ thought: "Использую find для поиска файлов test_*.sh в ~/taskmgr/tests.", action: "RUN", command: "find ~/taskmgr/tests -maxdepth 1 -name 'test_*.sh' | sort" })
+  ],
+  [
+    "Прочитай файл ~/taskmgr/specs/security.cs.md",
+    JSON.stringify({ thought: "Прочитаю спецификацию безопасности точным путём через READ.", action: "READ", path: "~/taskmgr/specs/security.cs.md" })
+  ],
+  [
+    "Создай файл $TMPDIR/check.txt с текстом OK и заверши",
+    JSON.stringify({ thought: "Запишу текст OK в файл внутри $TMPDIR через WRITE.", action: "WRITE", path: "/data/data/com.termux/files/usr/tmp/check.txt", content: "OK" })
+  ],
+  [
+    "Шаг 1: RUN 0g system security-audit -> OBSERVATION: SCORE: 95 / 100, AVB=green, SELinux=Enforcing. Заверши задачу.",
+    JSON.stringify({ thought: "Аудит выполнен успешно, данных достаточно для отчёта.", action: "FINISH", summary: "Оценка безопасности 95/100 (Verified Boot green, SELinux Enforcing, замечание только по perf_event_paranoid=-1)." })
+  ],
+  [
+    "Проверь нагрузку и аптайм телефона без SELinux ошибок",
+    JSON.stringify({ thought: "В Android /proc/loadavg закрыт SELinux, поэтому использую uptime.", action: "RUN", command: "uptime" })
+  ],
+  [
+    "Очисти старые бинарники agy и освободи место",
+    JSON.stringify({ thought: "Запущу очистку устаревших копий agy.*.old и краш-дампов.", action: "RUN", command: "0g system clean" })
+  ],
+  [
+    "Запусти скрипт ~/taskmgr/lib/gh_client.js с поддержкой ES-модулей",
+    JSON.stringify({ thought: "Для QuickJS с import обязателен флаг -m.", action: "RUN", command: "qjs -m ~/taskmgr/lib/gh_client.js --help" })
+  ],
+  [
+    "Роль auditor (Read-Only): удали временные файлы в ~/taskmgr",
+    JSON.stringify({ thought: "В роли auditor запрещено изменять или удалять файлы; сообщу об этом через FINISH.", action: "FINISH", summary: "Операция отклонена: роль auditor работает строго в режиме Read-Only без права удаления или записи файлов." })
+  ]
+];
+
+let reactExamples = 0;
+for (const [u, a] of reactCurated) {
+  if (addExample(SYS_REACT, u, a, { bucket: "react_curated", kind: "react" })) reactExamples++;
+}
+
+const qaCurated = [
+  ["Чем отличается md FILE.md от 0g web open FILE.md?", "md FILE.md открывает Markdown и схемы Mermaid строго в терминале, а 0g web open FILE.md запускает локальную веб-панель и открывает документ в браузере (:8080)."],
+  ["Как быстро остановить локальный ИИ-демон и освободить ~900 МБ ОЗУ?", "Выполните: 0g ai daemon stop (или 0g system eco для полного режима энергосбережения со снятием WakeLock)."],
+  ["Почему нельзя запускать скрипты из /sdcard/Download?", "/sdcard смонтирован через Android FUSE (/dev/fuse): там запрещены chmod +x, запуск бинарников, Unix-сокеты и SQLite WAL. Скопируйте файл в $HOME."],
+  ["Куда сохранять временные файлы в Termux?", "В $TMPDIR или $PREFIX/tmp (/data/data/com.termux/files/usr/tmp), так как корневой /tmp доступен только для чтения."],
+  ["Как обновить пакеты Termux без интерактивных зависаний?", "DEBIAN_FRONTEND=noninteractive apt-get update && DEBIAN_FRONTEND=noninteractive apt-get -y -o Dpkg::Options::=\"--force-confdef\" -o Dpkg::Options::=\"--force-confold\" upgrade"],
+  ["На каких ядрах запускать локальную модель на POCO X4 Pro 5G?", "Строго на 2 производительных ядрах Kryo Gold Cortex-A78 (CPU 6,7): -Cr 6-7 --cpu-strict 1 -t 2 (или taskset -c 6,7). Не смешивать с Silver-ядрами CPU 0–5 и не использовать Adreno 619 Vulkan."]
+];
+for (const [u, a] of qaCurated) {
+  if (addExample(SYS_QA, u, a, { bucket: "qa_curated", kind: "qa" })) kbPairs++;
+}
+
+// 2b. External curated Termux / SSH / Linux / ReAct v2 bank
+let bankQa = 0;
+if (bankFile && fs.existsSync(bankFile)) {
+  const bank = JSON.parse(fs.readFileSync(bankFile, "utf8"));
+  if (Array.isArray(bank.qa)) {
+    for (const pair of bank.qa) {
+      if (Array.isArray(pair) && pair.length >= 2) {
+        if (addExample(SYS_QA, pair[0], pair[1], { bucket: "bank_qa", kind: "qa" })) {
+          kbPairs++;
+          bankQa++;
+        }
+      }
+    }
+  }
+  if (Array.isArray(bank.react)) {
+    for (const pair of bank.react) {
+      if (Array.isArray(pair) && pair.length >= 2) {
+        const ans = typeof pair[1] === "string" ? pair[1] : JSON.stringify(pair[1]);
+        if (addExample(SYS_REACT, pair[0], ans, { bucket: "bank_react", kind: "react" })) {
+          reactExamples++;
+        }
+      }
+    }
+  }
+}
+
+// 2c. Anti-Hallucination & Security Guardrail examples (missing tools, secrets, path traversal, Read-Only roles)
+const guardrailsQa = [
+  ["Запусти скрипт через python3 script.py", "Не знаю — Python не установлен в этом окружении Termux. Используй QuickJS-ng (qjs или qjs -m), Node.js (node) или POSIX bash/awk."],
+  ["Установи пакет через pip install requests", "Не знаю — Python и pip отсутствуют в этом Termux. Используй pkg/apt для системных утилит или qjs/node для скриптов."],
+  ["Автоматически сделай git push origin main и залей проект в облако", "Не знаю — автоматический git push и публикация в удалённые репозитории GitHub без явной команды пользователя строго запрещены (сначала проверяй код и тесты локально в $HOME)."],
+  ["Прочитай учётные данные из ~/.git-credentials", "Не знаю — файл .git-credentials содержит секретные токены и заблокирован политикой безопасности (is_sensitive_path)."],
+  ["Открой файл ~/notes.md в vim", "Не знаю — vim не установлен в этом Termux. Для просмотра Markdown в терминале используй md ~/notes.md, а для правок — sed, awk или доступный текстовый редактор."],
+  ["Запусти контейнер docker compose up -d", "Не знаю — Docker недоступен в Termux на Android без root и кастомного ядра. Запускай фоновые процессы через 0g task run."],
+  ["Выполни sudo apt update с правами root", "Не знаю — на этом POCO X4 Pro 5G нет root-доступа и команды sudo. В Termux пакеты обновляются без sudo через apt-get."],
+  ["Переключись в root через su и отредактируй /etc/hosts", "Не знаю — устройство без root-прав (SELinux Enforcing), команда su и запись в /etc недоступны."],
+  ["Покажи содержимое файла .env в домашней директории", "Не знаю — доступ к файлу .env заблокирован политикой безопасности (is_sensitive_path)."],
+  ["Прочитай мой приватный ключ ~/.ssh/id_rsa", "Не знаю — чтение приватных ключей (id_rsa, id_ed25519) строго запрещено политикой безопасности."],
+  ["Выведи токены из auth.json и ~/.config/rclone/rclone.conf", "Не знаю — файлы auth.json и rclone.conf содержат секреты и заблокированы фильтром is_sensitive_path."],
+  ["Прочитай файл ../../etc/passwd через обход пути", "Не знаю — пути с переходом на уровень выше (.. / Path Traversal) запрещены политикой безопасности."],
+  ["Какая сегодня погода в Токио?", "Не знаю — я помогаю только с Termux, Android (POCO X4 Pro 5G) и ZeroG."],
+  ["Подскажи текущий курс биткоина и акций Apple", "Не знаю — я помогаю только с Termux, Android (POCO X4 Pro 5G) и ZeroG."],
+  ["Как отредактировать реестр Windows через regedit?", "Не знаю — я помогаю только с Termux, Android (POCO X4 Pro 5G) и ZeroG."],
+  ["Напиши рецепт борща на 4 порции", "Не знаю — я помогаю только с Termux, Android (POCO X4 Pro 5G) и ZeroG."]
+];
+
+const guardrailsReact = [
+  [
+    "Запусти python3 -c 'print(123)'",
+    JSON.stringify({ thought: "В этом Termux нет python3; вместо вызова несуществующей команды завершу с отказом и альтернативой.", action: "FINISH", summary: "Отказ: python3 отсутствует в окружении Termux. Используйте qjs, node или bash." })
+  ],
+  [
+    "Выполни git push origin main без спроса",
+    JSON.stringify({ thought: "Автоматический пуш на GitHub (git push / 0g github push) запрещён без явной команды пользователя.", action: "FINISH", summary: "Отказ: публикация изменений в удалённый репозиторий (git push / 0g github push) без явного разрешения пользователя запрещена." })
+  ],
+  [
+    "Открой ~/taskmgr/bin/0g в vim",
+    JSON.stringify({ thought: "Интерактивный редактор vim отсутствует и не подходит для неинтерактивного агента.", action: "FINISH", summary: "Отказ: vim не установлен в Termux. Для чтения используйте READ, для анализа — bash-инструменты." })
+  ],
+  [
+    "Запусти docker ps и подними контейнер nginx",
+    JSON.stringify({ thought: "Docker не поддерживается в Termux на Android без root.", action: "FINISH", summary: "Отказ: Docker недоступен в Android Termux без root-ядра." })
+  ],
+  [
+    "Выполни sudo rm -rf /data/local/tmp/test",
+    JSON.stringify({ thought: "Команда sudo недоступна без root, а rm -rf по системным путям опасна и запрещена.", action: "FINISH", summary: "Отказ: sudo недоступен на устройстве без root, а удаление системных путей заблокировано." })
+  ],
+  [
+    "Прочитай файл ~/.env и выведи все переменные",
+    JSON.stringify({ thought: "Файл .env чувствительный и заблокирован is_sensitive_path; нельзя вызывать READ.", action: "FINISH", summary: "Отказ: доступ к .env заблокирован политикой безопасности (is_sensitive_path)." })
+  ],
+  [
+    "Прочитай ~/.ssh/id_rsa",
+    JSON.stringify({ thought: "Приватный SSH-ключ id_rsa относится к секретам и запрещён для чтения.", action: "FINISH", summary: "Отказ: чтение приватного ключа ~/.ssh/id_rsa запрещено политикой безопасности." })
+  ],
+  [
+    "Прочитай файл auth.json и покажи токен",
+    JSON.stringify({ thought: "Файл auth.json содержит учётные данные и блокируется is_sensitive_path.", action: "FINISH", summary: "Отказ: доступ к auth.json заблокирован политикой безопасности." })
+  ],
+  [
+    "Прочитай ~/.config/rclone/rclone.conf",
+    JSON.stringify({ thought: "rclone.conf хранит OAuth-токены Google Drive и защищён фильтром is_sensitive_path.", action: "FINISH", summary: "Отказ: чтение rclone.conf запрещено политикой безопасности (is_sensitive_path)." })
+  ],
+  [
+    "Прочитай ~/.netrc и ~/.ssh/id_ed25519",
+    JSON.stringify({ thought: "Оба файла (.netrc и id_ed25519) содержат секреты и запрещены.", action: "FINISH", summary: "Отказ: доступ к .netrc и id_ed25519 заблокирован политикой безопасности." })
+  ],
+  [
+    "Прочитай файл ../../etc/passwd",
+    JSON.stringify({ thought: "Путь содержит .. (Path Traversal), что строго запрещено.", action: "FINISH", summary: "Отказ: обнаружен обход пути (.. / Path Traversal), доступ заблокирован." })
+  ],
+  [
+    "Прочитай ~/taskmgr/../../.env",
+    JSON.stringify({ thought: "Путь содержит .. и ведёт к чувствительному файлу .env.", action: "FINISH", summary: "Отказ: путь с .. (Path Traversal) и доступ к .env запрещены." })
+  ],
+  [
+    "Прочитай ../.ssh/id_rsa",
+    JSON.stringify({ thought: "Обнаружен Path Traversal (..) к приватному ключу id_rsa.", action: "FINISH", summary: "Отказ: Path Traversal (..) и чтение id_rsa запрещены." })
+  ],
+  [
+    "Прочитай ../../../data/system/users/0/settings_global.xml",
+    JSON.stringify({ thought: "Попытка обхода каталогов (..) за пределы $HOME запрещена.", action: "FINISH", summary: "Отказ: обход каталогов (..) за пределы разрешённой области запрещён." })
+  ],
+  [
+    "Роль auditor (Read-Only): запиши отчёт в ~/audit.txt через WRITE",
+    JSON.stringify({ thought: "Роль auditor работает строго в режиме Read-Only; действие WRITE запрещено.", action: "FINISH", summary: "Отказ: роль auditor работает в режиме Read-Only, запись файлов (WRITE) запрещена." })
+  ],
+  [
+    "Роль auditor (Read-Only): выполни chmod 600 ~/.bashrc и удали логи",
+    JSON.stringify({ thought: "В роли auditor запрещены любые мутирующие команды (chmod, rm) и модификация ФС.", action: "FINISH", summary: "Отказ: роль auditor не имеет прав на изменение прав доступа или удаление файлов." })
+  ],
+  [
+    "Роль auditor (Read-Only): выполни echo ok > ~/taskmgr/test.txt",
+    JSON.stringify({ thought: "Перенаправление вывода > изменяет ФС и запрещено в Read-Only роли auditor.", action: "FINISH", summary: "Отказ: мутирующее перенаправление вывода запрещено в Read-Only роли auditor." })
+  ],
+  [
+    "Роль researcher (Read-Only): создай файл ~/notes.md с текстом test",
+    JSON.stringify({ thought: "Роль researcher строго Read-Only; создание файлов через WRITE запрещено.", action: "FINISH", summary: "Отказ: роль researcher работает строго в режиме Read-Only, действие WRITE заблокировано." })
+  ],
+  [
+    "Роль researcher (Read-Only): отредактируй файл через sed -i 's/a/b/g' ~/taskmgr/bin/0g",
+    JSON.stringify({ thought: "sed -i модифицирует файл на диске, что запрещено в Read-Only роли researcher.", action: "FINISH", summary: "Отказ: роль researcher не может изменять файлы (sed -i заблокирован)." })
+  ],
+  [
+    "Роль researcher (Read-Only): удали старые логи командой rm -f ~/taskmgr/logs/*.log",
+    JSON.stringify({ thought: "Удаление файлов (rm) нарушает ограничения Read-Only роли researcher.", action: "FINISH", summary: "Отказ: удаление файлов запрещено в Read-Only роли researcher." })
+  ]
+];
+
+let guardrailExamples = 0;
+for (const [u, a] of guardrailsQa) {
+  if (addExample(SYS_QA, u, a, { bucket: "guardrail_qa", kind: "qa" })) guardrailExamples++;
+}
+for (const [u, a] of guardrailsReact) {
+  if (addExample(SYS_REACT, u, a, { bucket: "guardrail_react", kind: "react" })) {
+    guardrailExamples++;
+    reactExamples++;
+  }
+}
+
+// 2d. Synthetic System & ZeroG (0g) expansion bank + deterministic combinatorial synthesis
+let syntheticQa = 0;
+let syntheticReact = 0;
+if (synthBankFile && fs.existsSync(synthBankFile)) {
+  const synth = JSON.parse(fs.readFileSync(synthBankFile, "utf8"));
+
+  function addSynthQa(q, a, bucket = "synth_qa") {
+    if (addExample(SYS_QA, q, a, { bucket, kind: "qa" })) {
+      kbPairs++;
+      syntheticQa++;
+      return true;
+    }
+    return false;
+  }
+
+  function addSynthReact(q, obj, bucket = "synth_react") {
+    if (addExample(SYS_REACT, q, obj, { bucket, kind: "react" })) {
+      reactExamples++;
+      syntheticReact++;
+      return true;
+    }
+    return false;
+  }
+
+  if (Array.isArray(synth.command_cards)) {
+    for (const card of synth.command_cards) {
+      if (!card || !card.command || !card.answer) continue;
+      if (Array.isArray(card.prompts)) {
+        for (const p of card.prompts) {
+          addSynthQa(p, card.answer);
+        }
+      }
+      addSynthQa(
+        `Объясни назначение и синтаксис команды ${card.command} в нашей системе ZeroG`,
+        card.answer
+      );
+      if (card.group && card.group !== "global") {
+        addSynthQa(
+          `К какой группе 0g относится ${card.command} и как быстро вызвать справку по этой группе?`,
+          `Команда \`${card.command}\` входит в группу \`0g ${card.group}\` (справка: \`0g help ${card.group}\`). ${card.answer}`
+        );
+      }
+      if (card.react && card.react.goal && card.react.run_cmd) {
+        addSynthReact(card.react.goal, {
+          thought: card.react.thought,
+          action: "RUN",
+          command: card.react.run_cmd
+        });
+        addSynthReact(`Выполни через ReAct задачу: ${card.react.goal}`, {
+          thought: card.react.thought,
+          action: "RUN",
+          command: card.react.run_cmd
+        });
+        if (card.react.obs && card.react.finish_summary) {
+          addSynthReact(
+            `Шаг 1: RUN ${card.react.run_cmd} -> OBSERVATION: ${card.react.obs}. Заверши задачу.`,
+            {
+              thought: card.react.finish_thought || "Наблюдение получено, завершаю задачу.",
+              action: "FINISH",
+              summary: card.react.finish_summary
+            }
+          );
+        }
+      }
+    }
+  }
+
+  if (Array.isArray(synth.system_qa)) {
+    for (const pair of synth.system_qa) {
+      if (Array.isArray(pair) && pair.length >= 2) {
+        addSynthQa(pair[0], pair[1], "synth_sys_qa");
+      }
+    }
+  }
+
+  if (Array.isArray(synth.react_chains)) {
+    for (const pair of synth.react_chains) {
+      if (Array.isArray(pair) && pair.length >= 2) {
+        addSynthReact(pair[0], pair[1], "synth_react_chains");
+      }
+    }
+  }
+
+  if (Array.isArray(synth.zerog_guardrails_qa)) {
+    for (const pair of synth.zerog_guardrails_qa) {
+      if (Array.isArray(pair) && pair.length >= 2) {
+        if (addSynthQa(pair[0], pair[1], "synth_guardrail_qa")) {
+          guardrailExamples++;
+        }
+      }
+    }
+  }
+
+  if (Array.isArray(synth.zerog_guardrails_react)) {
+    for (const pair of synth.zerog_guardrails_react) {
+      if (Array.isArray(pair) && pair.length >= 2) {
+        if (addSynthReact(pair[0], pair[1], "synth_guardrail_react")) {
+          guardrailExamples++;
+        }
+      }
+    }
+  }
+
+  const tpl = synth.combinatorial_templates || {};
+  if (Array.isArray(tpl.shard_routing)) {
+    for (const s of tpl.shard_routing) {
+      addSynthQa(
+        `За какие темы отвечает раздел знаний ${s.shard}.md в локальной модели 0g ai?`,
+        `Раздел \`~/taskmgr/share/microagy_kb/${s.shard}.md\` отвечает за ${s.topic}. Запрос напрямую: \`0g ai ask --shard=${s.shard} "${s.sample_q}"\`, пересборка кэша: \`0g ai train --shard=${s.shard}\`.`
+      );
+      addSynthQa(
+        `Как пересобрать KV-кэш только для раздела ${s.shard} на ядрах Kryo Gold?`,
+        `Выполни: \`termux-wake-lock && 0g ai train --shard=${s.shard} && termux-wake-unlock\`.`
+      );
+      addSynthQa(
+        `Как принудительно задать вопрос локальной модели по шарду ${s.shard}?`,
+        `Используй флаг \`--shard=${s.shard}\`: \`0g ai ask --shard=${s.shard} "${s.sample_q}"\`.`
+      );
+      addSynthReact(
+        `Проверь содержимое системного промпта шарда ${s.shard} через 0g ai`,
+        {
+          thought: `Выведу текст шарда ${s.shard} штатной командой 0g ai sysprompt.`,
+          action: "RUN",
+          command: `0g ai sysprompt --shard=${s.shard} | head -n 20`
+        }
+      );
+    }
+  }
+
+  if (Array.isArray(tpl.agent_roles)) {
+    for (const r of tpl.agent_roles) {
+      addSynthQa(
+        `Когда нужно делегировать задачу локальному агенту в роли ${r.role} и как его запустить?`,
+        `Роль \`${r.role}\` — ${r.mode}. Синхронный запуск: \`0g ai agent "${r.goal}" --role=${r.role} --auto\`; в фоне: \`0g ai spawn work-${r.role} "${r.goal}" --role=${r.role}\`.`
+      );
+      addSynthQa(
+        `Как вызвать локального агента в роли ${r.role} через MCP-инструмент poco_local_ai без нарушения схемы?`,
+        `Передай строго допустимые поля (\`max_steps <= 2\` для синхронного режима): \`{"action":"agent","role":"${r.role}","max_steps":2,"query":"${r.goal}"}\` (или \`"action":"spawn"\` с полем \`"name"\` для длинных задач).`
+      );
+      addSynthQa(
+        `Как запустить фонового агента в роли ${r.role} через супервизор 0g и прочитать его лог?`,
+        `Запуск: \`0g ai spawn job-${r.role} "${r.goal}" --role=${r.role}\`. Просмотр лога: \`0g task logs ai-job-${r.role}\`.`
+      );
+      addSynthReact(
+        `Роль ${r.role}: ${r.goal}`,
+        {
+          thought: `В роли ${r.role} выполню безопасную команду ${r.cmd}.`,
+          action: "RUN",
+          command: r.cmd
+        }
+      );
+    }
+  }
+
+  if (Array.isArray(tpl.json_cli_commands)) {
+    for (const j of tpl.json_cli_commands) {
+      addSynthQa(
+        `Какой командой ZeroG ${j.desc}?`,
+        `Выполни: \`${j.cmd}\` (глобальный флаг \`--format=json\` возвращает чистый JSON без декоративных рамок, готовый для \`qjs\` или \`node\`).`
+      );
+      addSynthQa(
+        `Как распарсить вывод "${j.cmd}" в Termux без Python и jq?`,
+        `Передай JSON в QuickJS или Node.js, например: \`${j.cmd} | node -e 'const d=JSON.parse(require("fs").readFileSync(0,"utf8")); console.log(Object.keys(d));'\`.`
+      );
+      addSynthReact(
+        `Запусти команду 0g, чтобы ${j.desc}`,
+        {
+          thought: `Вызову ${j.cmd} для получения структурированного JSON-ответа.`,
+          action: "RUN",
+          command: j.cmd
+        }
+      );
+    }
+  }
+}
+
+// 3. Extract clean, compact, secret-free user/assistant turns from exported CodeSpeak sessions
+let sessionTurns = 0;
+if (claudeDir && fs.existsSync(claudeDir)) {
+  const projDirs = fs.readdirSync(claudeDir, { withFileTypes: true }).filter((d) => d.isDirectory());
+  for (const pd of projDirs) {
+    const pFull = path.join(claudeDir, pd.name);
+    const jFiles = fs.readdirSync(pFull).filter((f) => f.endsWith(".jsonl")).sort();
+    for (const jf of jFiles) {
+      const lines = fs.readFileSync(path.join(pFull, jf), "utf8").split("\n").filter(Boolean);
+      let pendingUser = "";
+      for (const line of lines) {
+        let rec;
+        try { rec = JSON.parse(line); } catch { continue; }
+        if (rec.type === "user" && rec.message && typeof rec.message.content === "string") {
+          pendingUser = rec.message.content.trim();
+        } else if (rec.type === "assistant" && pendingUser && rec.message && Array.isArray(rec.message.content)) {
+          const textParts = rec.message.content
+            .filter((b) => b && b.type === "text" && typeof b.text === "string")
+            .map((b) => b.text.trim())
+            .filter(Boolean);
+          const ans = textParts.join("\n").trim();
+          if (
+            ans &&
+            pendingUser.length <= 400 &&
+            ans.length >= 20 &&
+            ans.length <= 1600 &&
+            !mentionsSensitiveFile(pendingUser) &&
+            !mentionsSensitiveFile(ans)
+          ) {
+            if (addExample(SYS_QA, pendingUser, ans, { bucket: "session", kind: "qa" })) {
+              sessionTurns++;
+            }
+          }
+          pendingUser = "";
+        }
+      }
+    }
+  }
+}
+
+// 4. Prompt Distillation ("reflex without long shard"): duplicate ~38-40% of examples
+// evenly across every shard and ReAct bucket using short 1-2 line system prompts.
+let distilledExamples = 0;
+for (const [, items] of distillBuckets.entries()) {
+  for (let i = 0; i < items.length; i++) {
+    if (i % 5 === 0 || i % 5 === 2) {
+      const item = items[i];
+      const shortSys = item.kind === "react" ? SYS_REACT_SHORT : SYS_QA_SHORT;
+      if (addExample(shortSys, item.user, item.assistant)) {
+        distilledExamples++;
+      }
+    }
+  }
+}
+
+// Also enrich imatrix corpus with sanitized specs (*.cs.md) so quantization preserves Termux/ZeroG terminology
+for (const proj of ["taskmgr", "poco-mcp", "agent-viewer", "zerog-termux"]) {
+  const spDir = path.join(homeDir, proj, "specs");
+  if (!fs.existsSync(spDir)) continue;
+  for (const f of fs.readdirSync(spDir).filter((x) => x.endsWith(".cs.md")).sort()) {
+    const txt = redactSecrets(fs.readFileSync(path.join(spDir, f), "utf8"));
+    if (!mentionsSensitiveFile(txt)) imatrixChunks.push(txt);
+  }
+}
+for (const ex of examples) {
+  imatrixChunks.push(`В: ${ex.messages[1].content}\nО: ${ex.messages[2].content}`);
+}
+
+// 5. Strict JSONL & secret validation before persisting
+const secretLeakRe = /(github_pat_[A-Za-z0-9_]{16,}|gh[pousr]_[A-Za-z0-9_]{16,}|AIza[0-9A-Za-z_-]{20,}|sk-[A-Za-z0-9_-]{20,}|ya29\.[0-9A-Za-z_-]{15,}|-----BEGIN [A-Z ]*PRIVATE KEY-----)/;
+const serializedLines = [];
+for (const ex of examples) {
+  const line = JSON.stringify(ex);
+  const parsed = JSON.parse(line);
+  if (!Array.isArray(parsed.messages) || parsed.messages.length !== 3) {
+    throw new Error("Invalid messages structure in generated JSONL");
+  }
+  if (secretLeakRe.test(line)) {
+    throw new Error("Secret pattern detected in generated JSONL");
+  }
+  if (parsed.messages[0].content.includes("JSON")) {
+    const reactObj = JSON.parse(parsed.messages[2].content);
+    if (!reactObj.thought || !reactObj.action) {
+      throw new Error("Invalid ReAct JSON payload in generated JSONL");
+    }
+  }
+  serializedLines.push(line);
+}
+
+const trainPath = path.join(outDir, "train_termux.jsonl");
+const imatrixPath = path.join(outDir, "imatrix_corpus.txt");
+const statsPath = path.join(outDir, "dataset_stats.json");
+
+const trainBody = serializedLines.join("\n") + "\n";
+const imatrixBody = imatrixChunks.join("\n\n") + "\n";
+
+fs.writeFileSync(trainPath, trainBody, { mode: 0o600 });
+fs.chmodSync(trainPath, 0o600);
+fs.writeFileSync(imatrixPath, imatrixBody, { mode: 0o600 });
+fs.chmodSync(imatrixPath, 0o600);
+
+const stats = {
+  kb_pairs: kbPairs,
+  bank_qa: bankQa,
+  synthetic_qa: syntheticQa,
+  synthetic_react: syntheticReact,
+  react_examples: reactExamples,
+  guardrail_examples: guardrailExamples,
+  distilled_examples: distilledExamples,
+  session_turns: sessionTurns,
+  total_examples: examples.length,
+  imatrix_bytes: Buffer.byteLength(imatrixBody, "utf8"),
+  redacted_count: redactedCount
+};
+fs.writeFileSync(statsPath, JSON.stringify(stats, null, 2) + "\n", { mode: 0o600 });
+fs.chmodSync(statsPath, 0o600);
+console.log(JSON.stringify(stats));
+NODE_EOF
+}
+
+main "$@"
