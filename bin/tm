@@ -1,221 +1,414 @@
 #!/data/data/com.termux/files/usr/bin/bash
-# tm - Full-fledged Task Manager for Termux
-# Manages processes, monitors Android Phantom Process limit, and supervises background tasks.
-
+#
+# Бэкенд управления процессами, системными метриками и фоновыми задачами (tm).
+# Соответствует Google Shell Style Guide.
 set -e
 
-TASKMGR_DIR="$HOME/taskmgr"
-LIB_DIR="$TASKMGR_DIR/lib"
+readonly TASKMGR_DIR="$HOME/taskmgr"
+readonly LIB_DIR="$TASKMGR_DIR/lib"
 
+# shellcheck source=/data/data/com.termux/files/home/taskmgr/lib/sysinfo.sh
 . "$LIB_DIR/sysinfo.sh"
+# shellcheck source=/data/data/com.termux/files/home/taskmgr/lib/procinfo.sh
 . "$LIB_DIR/procinfo.sh"
+# shellcheck source=/data/data/com.termux/files/home/taskmgr/lib/supervisor.sh
 . "$LIB_DIR/supervisor.sh"
+# shellcheck source=/data/data/com.termux/files/home/taskmgr/lib/api_exporter.sh
 . "$LIB_DIR/api_exporter.sh"
+# shellcheck source=/data/data/com.termux/files/home/taskmgr/lib/phone_sec.sh
+. "$LIB_DIR/phone_sec.sh"
 
+#######################################
+# Выводит сообщение об ошибке в stderr.
+# Arguments:
+#   $* - Текст ошибки
+#######################################
+err() {
+  echo "ERROR: $*" >&2
+}
+
+#######################################
+# Выводит справку по использованию диспетчера задач.
+#######################################
 show_help() {
   cat << 'EOF'
-Usage: tm <command> [arguments...]
-       taskmgr <command> [arguments...]
+Usage: 0g process COMMAND [ARGS...]
+       0g task COMMAND [ARGS...]
+       tm COMMAND [ARGS...]
 
-Full-fledged Task & Process Manager for Termux.
+Управление процессами, мониторинг лимита Android Phantom Process Killer и супервизор задач.
 
-System & Process Commands:
-  tm sys                       Show system vitals (RAM, Disk, Phantom Process Killer)
-  tm ps [filter] [--sort S]    List processes (sort: cpu, mem, pid)
-  tm top [--once]              Interactive / live process dashboard
-  tm info <PID>                Detailed inspection of a process
-  tm kill <PID> [SIGNAL]       Safely terminate a process (guarded)
+Команды управления процессами (0g process):
+  list [--filter=TEXT] [--sort-by=KEY]  Список процессов (KEY: cpu, mem, pid)
+  top [--once]                          Живой монитор процессов и слотов Phantom (N/32)
+  describe PID                          Подробная карточка процесса по PID
+  kill PID [--signal=SIGNAL]            Безопасное завершение процесса с защитой системных PID
 
-Supervised Background Tasks:
-  tm run <name> -- <cmd>       Run a background task with logging & supervision
-  tm tasks                     List all supervised background tasks
-  tm logs <name> [-f]          View or follow logs for a task
-  tm stop <name>               Stop a running background task
-  tm restart <name>            Restart a background task
-  tm rm <name>                 Remove a task from registry
+Команды фоновых задач (0g task):
+  run TASK_NAME -- COMMAND              Запустить задачу в фоне с записью журнала
+  list                                  Показать список всех фоновых задач
+  logs TASK_NAME [--follow]             Показать или отслеживать журнал задачи
+  stop TASK_NAME                        Остановить выполняющуюся задачу
+  restart TASK_NAME                     Перезапустить фоновую задачу
+  delete TASK_NAME                      Удалить задачу из реестра
+  export [FILE.json]                    Экспортировать снимок состояния в JSON
 
-Web Dashboard & Export:
-  tm export [file.json]        Export live state to JSON (default: ~/agent-viewer/taskmgr.json)
-  tm web                       Open web dashboard in Android browser
+Веб-панель (0g web):
+  web [FILE.md]                         Открыть веб-панель управления или отчёт в браузере (:8080)
 
-Examples:
-  tm sys                       # Check Phantom Process Killer limit (N / 32)
-  tm ps node                   # Find node processes
-  tm run worker -- 'sleep 60'  # Supervise background task
-  tm top                       # Live dashboard in terminal
+Флаги:
+  --format=FORMAT                       Формат вывода: text или json
+  -h, --help                            Показать эту справку
 EOF
 }
 
-CMD="$1"
-shift || true
+#######################################
+# Запускает веб-панель управления (darkhttpd :8080) и привязывает отчёт.
+# Globals:
+#   HOME
+#   BROWSER_DRY_RUN
+# Arguments:
+#   $1 - Необязательный путь к Markdown-файлу (FILE.md)
+#######################################
+cmd_web() {
+  local viewer_dir="$HOME/agent-viewer"
+  local port=8080
+  local url="http://127.0.0.1:$port/?tab=tasks"
+  local target_arg=""
 
-case "$CMD" in
-  sys|system)
-    print_system_summary
-    ;;
-  ps|list)
-    SORT_KEY="cpu"
-    QUERY=""
-    while [ $# -gt 0 ]; do
-      case "$1" in
-        --sort)
-          SORT_KEY="$2"
-          shift 2
-          ;;
-        --sort=*)
-          SORT_KEY="${1#*=}"
-          shift
-          ;;
-        *)
-          QUERY="$1"
-          shift
-          ;;
-      esac
-    done
-    if [ -n "$QUERY" ]; then
-      filter_processes "$QUERY"
-    else
-      sort_processes "$SORT_KEY"
+  while (( $# > 0 )); do
+    case "$1" in
+      open)
+        shift
+        ;;
+      -h|--help)
+        cat << 'EOF'
+Использование: 0g web open [FILE.md]
+
+Открывает локальную веб-панель управления ZeroG или указанный отчёт Markdown в браузере (:8080).
+
+Позиционные аргументы:
+  FILE.md           Путь к Markdown-файлу для открытия в веб-панели (необязательно)
+
+Флаги:
+  -h, --help        Показать эту справку
+EOF
+        return 0
+        ;;
+      -*)
+        err "Неизвестный флаг для web: $1"
+        return 2
+        ;;
+      *)
+        target_arg="$1"
+        shift
+        ;;
+    esac
+  done
+
+  if [[ -n "$target_arg" ]]; then
+    if [[ "$target_arg" == *..* ]] || is_sensitive_path "$target_arg"; then
+      err "Refusing to expose sensitive file '$target_arg' on web viewer."
+      return 1
     fi
-    ;;
-  top|monitor)
-    ONCE=0
-    [ "$1" = "--once" ] && ONCE=1
-    # Check if dumb terminal or non-interactive
-    if [ "$ONCE" -eq 1 ] || [ ! -t 1 ] || [ "$TERM" = "dumb" ] || [ -z "$TERM" ] || [ "$PAGER" = "cat" ]; then
-      print_system_summary
-      echo ""
-      supervisor_list_jobs
-      echo ""
-      sort_processes "cpu" | head -n 15
+    if [[ ! -f "$target_arg" ]]; then
+      err "Файл '$target_arg' не найден."
+      return 1
+    fi
+    local full_path
+    full_path="$(realpath -- "$target_arg")"
+    if is_sensitive_path "$full_path"; then
+      err "Refusing to expose sensitive file '$full_path' on web viewer."
+      return 1
+    fi
+    ln -sfn "$full_path" "$viewer_dir/latest.md"
+    touch -h "$viewer_dir/latest.md" 2>/dev/null || true
+    url="http://127.0.0.1:$port/"
+  fi
+  "$viewer_dir/update_meta.sh" >/dev/null 2>&1 || export_taskmgr_json "$viewer_dir/taskmgr.json" 2>/dev/null || true
+
+  if command -v termux-wake-lock >/dev/null 2>&1; then
+    termux-wake-lock 2>/dev/null || true
+  fi
+  if ! curl -s -o /dev/null -m 1 "http://127.0.0.1:$port/"; then
+    echo "Starting darkhttpd on 127.0.0.1:$port..."
+    rm -f "$viewer_dir/darkhttpd.pid"
+    darkhttpd "$viewer_dir" --addr 127.0.0.1 --port "$port" --no-listing --daemon \
+      --pidfile "$viewer_dir/darkhttpd.pid" --log "$viewer_dir/darkhttpd.log"
+    sleep 0.5
+  fi
+  echo "✓ ZeroG PWA Control Center active at: $url"
+  if [[ "${BROWSER_DRY_RUN:-0}" != "1" ]] && command -v termux-open-url >/dev/null 2>&1; then
+    termux-open-url "$url" 2>/dev/null || true
+  fi
+}
+
+#######################################
+# Точка входа скрипта tm.
+# Arguments:
+#   $@ - Аргументы командной строки
+#######################################
+main() {
+  local cmd="${1:-}"
+  shift || true
+
+  case "$cmd" in
+    sys|system)
+      local format="text"
+      while (( $# > 0 )); do
+        case "$1" in
+          --format=*) format="${1#*=}"; shift ;;
+          --format) format="${2:-text}"; shift 2 ;;
+          --json) format="json"; shift ;;
+          *) err "Неизвестный флаг: $1"; exit 2 ;;
+        esac
+      done
+      if [[ "$format" == "json" ]]; then
+        get_system_json
+      else
+        print_system_summary
+      fi
+      ;;
+    ps|list)
+      local sort_key="cpu"
+      local query=""
+      local format="text"
+      while (( $# > 0 )); do
+        case "$1" in
+          --sort|--sort-by)
+            [[ $# -ge 2 ]] || { err "Флаг $1 требует значение (cpu, mem, pid)."; exit 2; }
+            sort_key="$2"
+            shift 2
+            ;;
+          --sort=*|--sort-by=*)
+            sort_key="${1#*=}"
+            shift
+            ;;
+          --filter)
+            [[ $# -ge 2 ]] || { err "Флаг --filter требует значение."; exit 2; }
+            query="$2"
+            shift 2
+            ;;
+          --filter=*)
+            query="${1#*=}"
+            shift
+            ;;
+          --format=*)
+            format="${1#*=}"
+            shift
+            ;;
+          --format)
+            [[ $# -ge 2 ]] || { err "Флаг --format требует значение."; exit 2; }
+            format="$2"
+            shift 2
+            ;;
+          --json)
+            format="json"
+            shift
+            ;;
+          -*)
+            err "Неизвестный флаг: $1"
+            exit 2
+            ;;
+          *)
+            query="$1"
+            shift
+            ;;
+        esac
+      done
+      if [[ "$format" == "json" ]]; then
+        get_processes_json
+      elif [[ -n "$query" ]]; then
+        filter_processes "$query"
+      else
+        sort_processes "$sort_key"
+      fi
+      ;;
+    top|monitor)
+      local once=0
+      while (( $# > 0 )); do
+        case "$1" in
+          --once) once=1; shift ;;
+          -*) err "Неизвестный флаг: $1"; exit 2 ;;
+          *) shift ;;
+        esac
+      done
+      if (( once == 1 )) || [[ ! -t 1 ]] || [[ "${TERM:-}" == "dumb" ]] || [[ -z "${TERM:-}" ]] || [[ "${PAGER:-}" == "cat" ]]; then
+        print_system_summary
+        echo ""
+        supervisor_list_jobs
+        echo ""
+        sort_processes "cpu" | head -n 15
+        exit 0
+      fi
+
+      trap 'printf "\033[?25h\n"; exit 0' INT TERM
+      printf "\033[?25l"
+      while true; do
+        clear 2>/dev/null || printf "\033c"
+        print_system_summary
+        echo ""
+        echo "=== [Supervised Background Tasks] ==="
+        supervisor_list_jobs
+        echo ""
+        echo "=== [Top Processes by CPU] (Press Ctrl+C to exit) ==="
+        sort_processes "cpu" | head -n 20
+        sleep 2
+      done
+      ;;
+    info|describe)
+      if [[ -z "${1:-}" ]] || [[ "${1:-}" == -* ]]; then
+        err "Укажите PID процесса. Использование: 0g process describe PID"
+        exit 2
+      fi
+      get_process_info "$1"
+      ;;
+    kill|terminate)
+      local target_pid=""
+      local sig="TERM"
+      while (( $# > 0 )); do
+        case "$1" in
+          --signal=*) sig="${1#*=}"; shift ;;
+          --signal|-s)
+            [[ $# -ge 2 ]] || { err "Флаг $1 требует имя сигнала."; exit 2; }
+            sig="$2"; shift 2 ;;
+          -*)
+            err "Неизвестный флаг: $1"; exit 2 ;;
+          *)
+            if [[ -z "$target_pid" ]]; then
+              target_pid="$1"
+            else
+              sig="$1"
+            fi
+            shift
+            ;;
+        esac
+      done
+      if [[ -z "$target_pid" ]]; then
+        err "Укажите PID процесса. Использование: 0g process kill PID [--signal=SIG]"
+        exit 2
+      fi
+      safe_kill_process "$target_pid" "$sig"
+      ;;
+    run|start)
+      [[ "${1:-}" == "--" ]] && shift
+      local name="${1:-}"
+      shift || true
+      if [[ "${1:-}" == "--" ]]; then
+        shift
+      fi
+      local cmd_str="$*"
+      if [[ -z "$name" ]] || [[ "$name" == -* ]] || [[ -z "$cmd_str" ]]; then
+        err "Укажите имя задачи и команду. Использование: 0g task run TASK_NAME -- COMMAND"
+        exit 2
+      fi
+      local job_id
+      job_id="$(supervisor_run "$name" "$cmd_str")"
+      echo "✓ Task '$job_id' started in background. Logs: ~/taskmgr/state/logs/$name.log"
+      export_taskmgr_json "$HOME/agent-viewer/taskmgr.json" 2>/dev/null || true
+      ;;
+    tasks|jobs)
+      local format="text"
+      while (( $# > 0 )); do
+        case "$1" in
+          --format=*) format="${1#*=}"; shift ;;
+          --format) format="${2:-text}"; shift 2 ;;
+          --json) format="json"; shift ;;
+          -*) err "Неизвестный флаг: $1"; exit 2 ;;
+          *) shift ;;
+        esac
+      done
+      if [[ "$format" == "json" ]]; then
+        supervisor_get_json
+      else
+        supervisor_list_jobs
+      fi
+      ;;
+    logs)
+      local name=""
+      local follow=0
+      while (( $# > 0 )); do
+        case "$1" in
+          -f|--follow) follow=1; shift ;;
+          --)
+            shift
+            if [[ -z "$name" ]] && (( $# > 0 )); then
+              name="$1"
+              shift
+            fi
+            break
+            ;;
+          -*) err "Неизвестный флаг: $1"; exit 2 ;;
+          *)
+            [[ -z "$name" ]] && name="$1"
+            shift
+            ;;
+        esac
+      done
+      if [[ -z "$name" ]]; then
+        err "Укажите имя задачи. Использование: 0g task logs TASK_NAME [--follow]"
+        exit 2
+      fi
+      validate_job_name "$name" || exit 1
+      local log_file="$TASKMGR_DIR/state/logs/$name.log"
+      if [[ ! -f "$log_file" ]]; then
+        err "Log file for task '$name' not found."
+        exit 1
+      fi
+      if (( follow == 1 )); then
+        tail -f "$log_file"
+      else
+        supervisor_get_logs "$name"
+      fi
+      ;;
+    stop)
+      [[ "${1:-}" == "--" ]] && shift
+      if [[ -z "${1:-}" ]] || [[ "${1:-}" == -* ]]; then
+        err "Укажите имя задачи. Использование: 0g task stop TASK_NAME"
+        exit 2
+      fi
+      supervisor_stop "$1"
+      echo "✓ Task '$1' stopped."
+      export_taskmgr_json "$HOME/agent-viewer/taskmgr.json" 2>/dev/null || true
+      ;;
+    restart)
+      [[ "${1:-}" == "--" ]] && shift
+      if [[ -z "${1:-}" ]] || [[ "${1:-}" == -* ]]; then
+        err "Укажите имя задачи. Использование: 0g task restart TASK_NAME"
+        exit 2
+      fi
+      supervisor_restart "$1"
+      echo "✓ Task '$1' restarted."
+      export_taskmgr_json "$HOME/agent-viewer/taskmgr.json" 2>/dev/null || true
+      ;;
+    rm|delete)
+      [[ "${1:-}" == "--" ]] && shift
+      if [[ -z "${1:-}" ]] || [[ "${1:-}" == -* ]]; then
+        err "Укажите имя задачи. Использование: 0g task delete TASK_NAME"
+        exit 2
+      fi
+      supervisor_delete "$1"
+      echo "✓ Task '$1' removed."
+      export_taskmgr_json "$HOME/agent-viewer/taskmgr.json" 2>/dev/null || true
+      ;;
+    export)
+      local target="${1:-$HOME/agent-viewer/taskmgr.json}"
+      export_taskmgr_json "$target"
+      echo "✓ Snapshot exported to $target"
+      ;;
+    web)
+      cmd_web "$@"
+      ;;
+    -h|--help|help|"")
+      show_help
       exit 0
-    fi
+      ;;
+    *)
+      err "Unknown command: $cmd"
+      show_help >&2
+      exit 2
+      ;;
+  esac
+}
 
-    # Interactive live loop
-    trap 'printf "\033[?25h\n"; exit 0' INT TERM
-    printf "\033[?25l" # Hide cursor
-    while true; do
-      clear 2>/dev/null || printf "\033c"
-      print_system_summary
-      echo ""
-      echo "=== [Supervised Background Tasks] ==="
-      supervisor_list_jobs
-      echo ""
-      echo "=== [Top Processes by CPU] (Press Ctrl+C to exit) ==="
-      sort_processes "cpu" | head -n 20
-      sleep 2
-    done
-    ;;
-  info)
-    if [ -z "$1" ]; then
-      echo "Usage: tm info <PID>" >&2
-      exit 1
-    fi
-    get_process_info "$1"
-    ;;
-  kill|terminate)
-    if [ -z "$1" ]; then
-      echo "Usage: tm kill <PID> [SIGNAL]" >&2
-      exit 1
-    fi
-    safe_kill_process "$1" "${2:-TERM}"
-    ;;
-  run|start)
-    NAME="$1"
-    shift || true
-    if [ "$1" = "--" ]; then
-      shift
-    fi
-    CMD_STR="$*"
-    if [ -z "$NAME" ] || [ -z "$CMD_STR" ]; then
-      echo "Usage: tm run <name> -- <command>" >&2
-      exit 1
-    fi
-    JOB_ID=$(supervisor_run "$NAME" "$CMD_STR")
-    echo "✓ Task '$JOB_ID' started in background. Logs: ~/taskmgr/state/logs/$NAME.log"
-    # Export state to agent-viewer
-    export_taskmgr_json "$HOME/agent-viewer/taskmgr.json" 2>/dev/null || true
-    ;;
-  tasks|jobs)
-    supervisor_list_jobs
-    ;;
-  logs)
-    if [ -z "$1" ]; then
-      echo "Usage: tm logs <task_name> [-f]" >&2
-      exit 1
-    fi
-    NAME="$1"
-    FOLLOW=0
-    [ "$2" = "-f" ] && FOLLOW=1
-    LOG_FILE="$TASKMGR_DIR/state/logs/$NAME.log"
-    if [ ! -f "$LOG_FILE" ]; then
-      echo "Error: Log file for task '$NAME' not found." >&2
-      exit 1
-    fi
-    if [ "$FOLLOW" -eq 1 ]; then
-      tail -f "$LOG_FILE"
-    else
-      supervisor_get_logs "$NAME"
-    fi
-    ;;
-  stop)
-    if [ -z "$1" ]; then
-      echo "Usage: tm stop <task_name>" >&2
-      exit 1
-    fi
-    supervisor_stop "$1"
-    echo "✓ Task '$1' stopped."
-    export_taskmgr_json "$HOME/agent-viewer/taskmgr.json" 2>/dev/null || true
-    ;;
-  restart)
-    if [ -z "$1" ]; then
-      echo "Usage: tm restart <task_name>" >&2
-      exit 1
-    fi
-    supervisor_restart "$1"
-    echo "✓ Task '$1' restarted."
-    export_taskmgr_json "$HOME/agent-viewer/taskmgr.json" 2>/dev/null || true
-    ;;
-  rm|delete)
-    if [ -z "$1" ]; then
-      echo "Usage: tm rm <task_name>" >&2
-      exit 1
-    fi
-    supervisor_delete "$1"
-    echo "✓ Task '$1' removed."
-    export_taskmgr_json "$HOME/agent-viewer/taskmgr.json" 2>/dev/null || true
-    ;;
-  export)
-    TARGET="${1:-$HOME/agent-viewer/taskmgr.json}"
-    export_taskmgr_json "$TARGET"
-    echo "✓ Snapshot exported to $TARGET"
-    ;;
-  web)
-    VIEWER_DIR="$HOME/agent-viewer"
-    "$VIEWER_DIR/update_meta.sh" >/dev/null 2>&1 || export_taskmgr_json "$VIEWER_DIR/taskmgr.json" 2>/dev/null || true
-    PORT=8080
-    URL="http://127.0.0.1:$PORT/?tab=tasks"
-    if command -v termux-wake-lock >/dev/null 2>&1; then
-      termux-wake-lock 2>/dev/null || true
-    fi
-    if ! curl -s -o /dev/null -m 1 "http://127.0.0.1:$PORT/"; then
-      echo "Starting darkhttpd on port $PORT..."
-      rm -f "$VIEWER_DIR/darkhttpd.pid"
-      darkhttpd "$VIEWER_DIR" --port "$PORT" --daemon --pidfile "$VIEWER_DIR/darkhttpd.pid" --log "$VIEWER_DIR/darkhttpd.log"
-      sleep 0.5
-    fi
-    echo "✓ ZeroG PWA Control Center active at: $URL"
-    if [ "${BROWSER_DRY_RUN:-0}" != "1" ] && command -v termux-open-url >/dev/null 2>&1; then
-      termux-open-url "$URL" 2>/dev/null || true
-    fi
-    ;;
-  -h|--help|help|"")
-    show_help
-    exit 0
-    ;;
-  *)
-    echo "Unknown command: $CMD" >&2
-    show_help >&2
-    exit 1
-    ;;
-esac
+main "$@"
