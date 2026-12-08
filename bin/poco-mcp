@@ -1,10 +1,10 @@
 #!/data/data/com.termux/files/usr/bin/bash
-# poco-mcp — Native QuickJS MCP Server Launcher (Pinned to Kryo Gold Cortex-A78 Cluster)
+# poco-mcp — Native QuickJS MCP Server Launcher (Pinned to Cortex-A55 Silver Efficiency Cluster in idle stdio mode)
 if [ -f "$HOME/taskmgr/lib/hw_accel.sh" ]; then
   . "$HOME/taskmgr/lib/hw_accel.sh"
   detect_hw_accelerators
-  if command -v taskset >/dev/null 2>&1 && [ -n "$HW_GOLD_CORES" ]; then
-    exec taskset -c "$HW_GOLD_CORES" qjs -m "$HOME/poco-mcp/server.js" "$@"
+  if command -v taskset >/dev/null 2>&1 && [ -n "$HW_SILVER_CORES" ]; then
+    exec taskset -c "$HW_SILVER_CORES" qjs -m "$HOME/poco-mcp/server.js" "$@"
   fi
 fi
 exec qjs -m "$HOME/poco-mcp/server.js" "$@"
