@@ -1,15 +1,30 @@
 #!/data/data/com.termux/files/usr/bin/bash
-# sysinfo.sh - System resources & Android Phantom Process monitoring
+#
+# Модуль мониторинга системных ресурсов и лимита процессов Android (sysinfo).
+# Соответствует Google Shell Style Guide.
 
+#######################################
+# Вычисляет использование оперативной памяти из /proc/meminfo.
+# Globals:
+#   SYS_MEM_TOTAL_MB
+#   SYS_MEM_AVAIL_MB
+#   SYS_MEM_USED_MB
+#   SYS_MEM_USED_PCT
+# Arguments:
+#   None
+# Outputs:
+#   None
+#######################################
 get_memory_stats() {
   local mem_total_kb=0
   local mem_avail_kb=0
   local mem_free_kb=0
   local buffers_kb=0
   local cached_kb=0
+  local key val _rest
 
-  if [ -r /proc/meminfo ]; then
-    while read -r key val rest; do
+  if [[ -r /proc/meminfo ]]; then
+    while read -r key val _rest; do
       case "$key" in
         MemTotal:*) mem_total_kb="$val" ;;
         MemAvailable:*) mem_avail_kb="$val" ;;
@@ -20,13 +35,13 @@ get_memory_stats() {
     done < /proc/meminfo
   fi
 
-  if [ "$mem_avail_kb" -le 0 ] 2>/dev/null; then
+  if (( mem_avail_kb <= 0 )); then
     mem_avail_kb=$((mem_free_kb + buffers_kb + cached_kb))
   fi
 
   SYS_MEM_TOTAL_MB=$((mem_total_kb / 1024))
   SYS_MEM_AVAIL_MB=$((mem_avail_kb / 1024))
-  if [ "$SYS_MEM_TOTAL_MB" -gt 0 ]; then
+  if (( SYS_MEM_TOTAL_MB > 0 )); then
     SYS_MEM_USED_MB=$((SYS_MEM_TOTAL_MB - SYS_MEM_AVAIL_MB))
     SYS_MEM_USED_PCT=$((SYS_MEM_USED_MB * 100 / SYS_MEM_TOTAL_MB))
   else
@@ -35,50 +50,74 @@ get_memory_stats() {
   fi
 }
 
+#######################################
+# Вычисляет статистику дискового пространства для указанного пути.
+# Globals:
+#   HOME
+#   SYS_DISK_TOTAL
+#   SYS_DISK_USED
+#   SYS_DISK_AVAIL
+#   SYS_DISK_USED_PCT
+# Arguments:
+#   $1 - Целевой путь (по умолчанию: $HOME)
+#######################################
 get_storage_stats() {
   local target_path="${1:-$HOME}"
-  local df_line
-  df_line=$(df -h "$target_path" 2>/dev/null | tail -n 1)
+  local df_line _fs total used avail pct _mount
+  df_line="$(df -h "$target_path" 2>/dev/null | tail -n 1)"
 
-  read -r fs total used avail pct mount <<< "$df_line"
+  read -r _fs total used avail pct _mount <<< "$df_line"
   SYS_DISK_TOTAL="$total"
   SYS_DISK_USED="$used"
   SYS_DISK_AVAIL="$avail"
   SYS_DISK_USED_PCT="${pct%%%}"
-  if [ -z "$SYS_DISK_USED_PCT" ]; then
+  if [[ -z "$SYS_DISK_USED_PCT" ]]; then
     SYS_DISK_USED_PCT=0
   fi
   return 0
 }
 
+#######################################
+# Подсчитывает количество процессов пользователя и статус Phantom Process Killer.
+# Globals:
+#   SYS_PHANTOM_COUNT
+#   SYS_PHANTOM_LIMIT
+#   SYS_PHANTOM_REMAINING
+#   SYS_PHANTOM_PCT
+#   SYS_PHANTOM_STATUS
+#######################################
 get_phantom_process_stats() {
   local count
-  count=$(ps -u "$(id -u)" -o pid= 2>/dev/null | wc -l)
-  # Trim whitespace
+  count="$(ps -u "$(id -u)" -o pid= 2>/dev/null | wc -l)"
   SYS_PHANTOM_COUNT=$((count))
   SYS_PHANTOM_LIMIT=32
   SYS_PHANTOM_REMAINING=$((SYS_PHANTOM_LIMIT - SYS_PHANTOM_COUNT))
-  if [ "$SYS_PHANTOM_REMAINING" -lt 0 ]; then
+  if (( SYS_PHANTOM_REMAINING < 0 )); then
     SYS_PHANTOM_REMAINING=0
   fi
   SYS_PHANTOM_PCT=$((SYS_PHANTOM_COUNT * 100 / SYS_PHANTOM_LIMIT))
 
-  if [ "$SYS_PHANTOM_COUNT" -ge 28 ]; then
+  if (( SYS_PHANTOM_COUNT >= 28 )); then
     SYS_PHANTOM_STATUS="danger"
-  elif [ "$SYS_PHANTOM_COUNT" -ge 20 ]; then
+  elif (( SYS_PHANTOM_COUNT >= 20 )); then
     SYS_PHANTOM_STATUS="warn"
   else
     SYS_PHANTOM_STATUS="ok"
   fi
 }
 
+#######################################
+# Выводит системные метрики в формате JSON.
+# Outputs:
+#   JSON-объект на stdout
+#######################################
 get_system_json() {
   get_memory_stats
   get_storage_stats "$HOME"
   get_phantom_process_stats
 
   local uptime_str
-  uptime_str=$(uptime 2>/dev/null | sed -e 's/^[ \t]*//' || echo "unknown")
+  uptime_str="$(uptime 2>/dev/null | sed -e 's/^[ \t]*//' || echo "unknown")"
 
   cat << EOF
 {
@@ -106,6 +145,11 @@ get_system_json() {
 EOF
 }
 
+#######################################
+# Выводит форматированную сводку состояния ресурсов устройства.
+# Outputs:
+#   Текстовая сводка на stdout
+#######################################
 print_system_summary() {
   get_memory_stats
   get_storage_stats "$HOME"
@@ -119,18 +163,25 @@ print_system_summary() {
   local color_blue="\033[34m"
 
   local ph_color="$color_green"
-  [ "$SYS_PHANTOM_STATUS" = "warn" ] && ph_color="$color_yellow"
-  [ "$SYS_PHANTOM_STATUS" = "danger" ] && ph_color="$color_red"
+  [[ "$SYS_PHANTOM_STATUS" == "warn" ]] && ph_color="$color_yellow"
+  [[ "$SYS_PHANTOM_STATUS" == "danger" ]] && ph_color="$color_red"
 
-  printf "${color_bold}${color_blue}=== [Termux Task Manager — System Vitals] ===${color_rst}\n"
-  printf "• ${color_bold}Uptime:${color_rst} %s\n" "$(uptime 2>/dev/null | sed 's/^[ \t]*//')"
-  printf "• ${color_bold}RAM:${color_rst}    %d MB / %d MB (%d%% used, %d MB free)\n" \
+  printf "%b%b=== [ZeroG System Vitals — Ресурсы устройства] ===%b\n" \
+    "$color_bold" "$color_blue" "$color_rst"
+  printf "• %bUptime:%b %s\n" \
+    "$color_bold" "$color_rst" "$(uptime 2>/dev/null | sed 's/^[ \t]*//')"
+  printf "• %bRAM:%b    %d MB / %d MB (%d%% used, %d MB free)\n" \
+    "$color_bold" "$color_rst" \
     "$SYS_MEM_USED_MB" "$SYS_MEM_TOTAL_MB" "$SYS_MEM_USED_PCT" "$SYS_MEM_AVAIL_MB"
-  printf "• ${color_bold}Disk:${color_rst}   %s used / %s total (%s%% used, %s free)\n" \
+  printf "• %bDisk:%b   %s used / %s total (%s%% used, %s free)\n" \
+    "$color_bold" "$color_rst" \
     "$SYS_DISK_USED" "$SYS_DISK_TOTAL" "$SYS_DISK_USED_PCT" "$SYS_DISK_AVAIL"
-  printf "• ${color_bold}Phantom Process Killer:${color_rst} ${ph_color}%d / %d processes${color_rst} (%d remaining slots, status: %s)\n" \
-    "$SYS_PHANTOM_COUNT" "$SYS_PHANTOM_LIMIT" "$SYS_PHANTOM_REMAINING" "$SYS_PHANTOM_STATUS"
-  if [ "$SYS_PHANTOM_STATUS" != "ok" ]; then
-    printf "  ${color_red}⚠ ВНИМАНИЕ: Приближение к лимиту 32 дочерних процессов Android!${color_rst}\n"
+  printf "• %bPhantom Process Killer:%b %b%d / %d processes%b (%d remaining slots, status: %s)\n" \
+    "$color_bold" "$color_rst" "$ph_color" \
+    "$SYS_PHANTOM_COUNT" "$SYS_PHANTOM_LIMIT" "$color_rst" \
+    "$SYS_PHANTOM_REMAINING" "$SYS_PHANTOM_STATUS"
+  if [[ "$SYS_PHANTOM_STATUS" != "ok" ]]; then
+    printf "  %bWARNING: Приближение к лимиту 32 дочерних процессов Android!%b\n" \
+      "$color_red" "$color_rst"
   fi
 }
