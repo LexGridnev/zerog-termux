@@ -23,6 +23,8 @@ echo ""
 qjs -m "$DIR/test_gh_client.js"
 echo ""
 qjs -m "$DIR/test_web_integration.js"
+pkill -x darkhttpd 2>/dev/null || true
+rm -f "$HOME/agent-viewer/darkhttpd.pid"
 echo ""
 bash "$DIR/test_microagy.sh"
 echo ""
